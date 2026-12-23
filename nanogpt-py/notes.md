@@ -1,16 +1,13 @@
-based off this: https://arxiv.org/html/2310.11960v4
-wgpu based inference engine + custom training engine with mtl-rs for the FMA attention with architecture + distilling pipeline for attention swapping
-+ some other optimizations is also included, such as hierchical KV caching, MoE, fused kernels improvement, adaptice refinemen
-+ the end goal of this project is to train a 150M parameter MoE transformer based model, and bench mark both compute and performance
-    against if trained in pytorch and gpt-2 (200M ish parameter)
+efficient wgpu and mtl-rs based training and inference engine for LLAMA (other architectures later) like models
++ the ifnal objective is to benchmakred the inference engine and the training engine interms of speed and memory efficiency 
+    compared to a naived and optimized approach in pytorch
 
 Stages
-[] nanogpt implementation with karparthy
-[] custom python autograd engine
-[] kv cache implementation on nanogpt
-[] Llama 2 + FMA with pytorch first -> training for comparision (should only take a few hours)
+[=] nanogpt implementation with karparthy
+[=] custom python autograd engine
+[] getting llama to work on pytorch as a baseline
 [] inference engine from scratch
-[] training engine from scratch 
-[] optimizations for the training engine
-[] training for the final model
-
+[] optimization for the inference engine
+[] training engine from scratch
+[] optimizations for the training engine 
+[] further optimization + final training step and bench marking 
