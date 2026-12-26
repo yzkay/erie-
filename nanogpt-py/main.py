@@ -57,3 +57,14 @@ class FNN(nn.Module):
         )
     def forward(self):
         return self.net()
+    
+class Block(nn.Module):
+    def __init__(self, n_embed, n_head):
+        super().__init__()
+        head_size = n_embed // n_embed
+        self.self_attention = MultiHeadAttention(n_head, head_size)
+        self.ffwd = FNN(n_embed)
+    def forward(self, x):
+        x = self.self_attention(x)
+        x = self.ffwd(x)
+        return x
