@@ -1,0 +1,32 @@
+import numpy as np 
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class Head(nn.Module):
+    # the one head of self attention
+    def __init__(self, n_embed, head_size, block_size):
+        super().__init__()
+        self.query = nn.Linear(
+            n_embed, head_size, bias=False
+        )
+        self.key = nn.Linear(
+            n_embed, head_size, bias=False
+        )
+        self.value = nn.Linear(
+            n_embed, head_size, bias=False
+        )
+        self.register_buffer('tril', torch.tril(torch.ones(block_size, block_size)))
+    def forward(self, x):
+        B, T, C = x.shape
+        k = self.key(x)     # (B T head_size)
+        q = self.query(x)   # (B T head_size)
+        v = self.value(x)   # (B T head_size)
+        
+        W = q @ k.transpose(-2, -1)   # (B T head_size)(B head_size T) = (B T T)
+        W = W * (k.shape[-1] ** -0.5)    # divide by root of d_k
+        W = W.masked_fill(self.tril[:T, :T] == 0, float("-inf")) # keeps the same dimension as last
+        W = F.softmax(W, dim=-1)
+        
+        return W @ v
