@@ -46,3 +46,14 @@ class MultiHeadAttention(nn.Module):
         )
     def forward(self, x):
         return torch.cat([h(x) for h in self.heads], dim=-1)
+
+# position wise feed forward
+class FNN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(n_embed, n_embed),
+            nn.ReLU()
+        )
+    def forward(self):
+        return self.net()
