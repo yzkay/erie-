@@ -24,19 +24,6 @@ pub struct TransformerWeights {
     pub wcls: usize,
 }
 
-impl TransformerWeights {
-    /// Works out where each tensor starts. See memory_map_weights, run.c lines 111-140.
-    pub fn from_config(_config: &ModelConfig, _shared_weights: bool) -> TransformerWeights {
-        todo!("compute the offsets")
-    }
-}
-
-/// Reads a model file: the config, the tensor offsets, and every f32 after the header.
-/// Returns an error if the file is missing or too short for its config.
-pub fn read_model(_path: &Path) -> io::Result<(ModelConfig, TransformerWeights, Vec<f32>)> {
-    todo!("read the file")
-}
-
 struct Transformer {
     config: ModelConfig,
     transformer_weight: TransformerWeights,
