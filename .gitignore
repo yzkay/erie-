@@ -1,0 +1,27 @@
+# Rust build output (Cargo.lock stays tracked)
+target/
+**/*.rs.bk
+
+# Model weights and tokenizer binaries
+*.bin
+*.gguf
+*.safetensors
+*.pt
+*.pth
+
+# macOS
+.DS_Store
+*.dSYM/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Lean
+.lake/
+
+# Local secrets
+.env
