@@ -1,4 +1,4 @@
-struct ModelConfig {
+pub(crate) struct ModelConfig {
     // model specification 
     dim: i32,                               // transformers dimension                 
     hidden_dim: i32,                        // for the FFN layers (SWIGLU implementation)
