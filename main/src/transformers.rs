@@ -10,19 +10,21 @@ use crate::state::RunState;
 use memmap2::Mmap;
 
 // each field stores a position not a weight
+// matrices are (rows, columns) = (output size, input size), same as matmul
+// kv_dim = dim * n_kv_heads / n_heads
 pub struct TransformerWeights {
-    pub token_embedding_table: usize,
-    pub rms_att_weight: usize,
-    pub wq: usize,
-    pub wk: usize,
-    pub wv: usize,
-    pub wo: usize,
-    pub rms_ffn_weight: usize,
-    pub w1: usize,
-    pub w2: usize,
-    pub w3: usize,
-    pub rms_final_weight: usize,
-    pub wcls: usize,
+    pub token_embedding_table: usize,       // one row per token                          (vocab_size, dim)
+    pub rms_att_weight: usize,              // norm before attention                      (layer, dim)
+    pub wq: usize,                          // x -> query                                 (layer, dim, dim)
+    pub wk: usize,                          // x -> key                                   (layer, kv_dim, dim)
+    pub wv: usize,                          // x -> value                                 (layer, kv_dim, dim)
+    pub wo: usize,                          // attention output -> x                      (layer, dim, dim)
+    pub rms_ffn_weight: usize,              // norm before feed forward                   (layer, dim)
+    pub w1: usize,                          // SWIGLU, the gate                           (layer, hidden_dim, dim)
+    pub w2: usize,                          // SWIGLU, back down to dim                   (layer, dim, hidden_dim)
+    pub w3: usize,                          // SWIGLU, multiplied with the gate           (layer, hidden_dim, dim)
+    pub rms_final_weight: usize,            // norm after the last layer                  (dim, )
+    pub wcls: usize,                        // x -> logits, can be the embedding again    (vocab_size, dim)
 }
 
 impl Default for TransformerWeights {

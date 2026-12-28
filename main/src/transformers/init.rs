@@ -77,7 +77,7 @@ impl Transformer {
         let mut ptr: usize = 0;
 
         w.token_embedding_table = ptr;
-        ptr += vocab_size * dim;
+        ptr += vocab_size * dim; // move up
         w.rms_att_weight = ptr;
         ptr += n_layers * dim;
 
