@@ -1,7 +1,7 @@
-struct TokenIndex {
+pub struct TokenIndex {
     
 }
 
-struct Tokenize {
+pub struct Tokenize {
     
 }

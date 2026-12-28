@@ -1,0 +1,16 @@
+[package]
+name = "benchmarks"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# the package is called "main", its library is called "engine"
+engine = { path = "../main", package = "main" }
+
+[[bench]]
+name = "math"
+harness = false
+
+[dev-dependencies]
+criterion = "0.8.2"

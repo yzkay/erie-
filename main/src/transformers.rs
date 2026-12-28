@@ -45,10 +45,11 @@ impl Default for TransformerWeights {
 }
 
 pub struct Transformer {
-    config: ModelConfig,
-    transformer_weight: TransformerWeights,
-    run_state: RunState,
-    data: Mmap,
+    pub(crate) config: ModelConfig,
+    pub(crate) transformer_weight: TransformerWeights,
+    pub(crate) run_state: RunState,
+    pub(crate) buffer: Vec<f32>,        // the memory that the run_state positions point into
+    pub(crate) data: Mmap,
 }
 
 impl Transformer {
@@ -86,7 +87,10 @@ impl Transformer {
         config.vocab_size = config.vocab_size.abs();
         let transformer_weight = Self::memmap_weights(&config, weight_shared);
         let run_state = Self::memmap_run_state(&config);
-        return Ok(Transformer { config, transformer_weight, run_state, data })
+        // value_cache is the last buffer and is as big as key_cache
+        let cache_size = run_state.value_cache - run_state.key_cache;
+        let buffer = vec![0.0f32; run_state.value_cache + cache_size];
+        return Ok(Transformer { config, transformer_weight, run_state, buffer, data })
     }
     // method for getting the weights 
     pub fn weights(&self) -> &[f32]{
@@ -189,4 +193,13 @@ impl Transformer {
         s.value_cache = ptr;
         return s;
     }
+
+    /* **
+    
+    forward pass function is done here
+
+    ** */ 
+
+
+
 }
