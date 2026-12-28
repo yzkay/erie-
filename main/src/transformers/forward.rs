@@ -18,11 +18,20 @@ impl Transformer {
         let head_size = dim / p.n_heads;
 
         // copy the token embedding into x
-        // recall that the token_embedding_table is technically 
-        content_row = w.token_embedding_table + (token * dim)
+        // recall that the token_embedding_table is technically a position
+        // token*dim should give the first row after config
+        let content_row = w.token_embedding_table + (token * dim);
+        // do the copying
+        
     }   
     // forward all for MHA architecture
-    fn forward_all(&mut self) {
+    fn forward_all(&mut self, crit: usize)  {
+        for i in 0..crit {
+
+        }
+    }  
+    // parallel computing to be done in here
+    fn handle_MHA(&mut self, crit: usize) {
 
     }
 }

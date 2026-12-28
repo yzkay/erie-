@@ -1,3 +1,4 @@
+#[derive(Default)]
 pub struct RunState {
     // the current wave of activations
     // again, the struct only keeps the position of the memory not hold the memory
