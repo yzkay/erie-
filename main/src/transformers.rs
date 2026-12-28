@@ -71,14 +71,15 @@ impl Transformer {
         return Ok(())
     }
 
-    /// Fills in where each tensor starts, counted in f32s from the first weight.
-    /// It only does addition: save the current position, then step over that tensor.
+    /// fills in where each tensor starts, counted in f32s from the first weight.
+    /// it only does addition: save the current position, then step over that tensor.
     pub fn memory_map_weights(
         w: &mut TransformerWeights,         // the positions to fill in
         p: &ModelConfig,                    // the sizes, with vocab_size already made positive
         shared_weights: i32
     ) {
         // usize is 64 bit here, so the multiplications below fit the param counts of 13B+ models
+        // quick hand instead of manually assigning everything
         let dim = p.dim as usize;
         let hidden_dim = p.hidden_dim as usize;
         let n_layers = p.n_layers as usize;
@@ -96,7 +97,7 @@ impl Transformer {
         w.rms_att_weight = ptr;
         ptr += n_layers * dim;
 
-        // attention
+        // attention, repeatedly stores the location, while defining the types
         w.wq = ptr;
         ptr += n_layers * dim * (n_heads * head_size);
         w.wk = ptr;
@@ -105,7 +106,6 @@ impl Transformer {
         ptr += n_layers * dim * (n_kv_heads * head_size);
         w.wo = ptr;
         ptr += n_layers * (n_heads * head_size) * dim;
-
         // feed forward
         w.rms_ffn_weight = ptr;
         ptr += n_layers * dim;
@@ -115,14 +115,11 @@ impl Transformer {
         ptr += n_layers * hidden_dim * dim;
         w.w3 = ptr;
         ptr += n_layers * dim * hidden_dim;
-
         w.rms_final_weight = ptr;
         ptr += dim;
-
         // skip the old RoPE tables (cos and sin), they are in the file but unused
         ptr += seq_len * head_size / 2;
         ptr += seq_len * head_size / 2;
-
         // the output matrix is either the embedding again, or stored here at the end
         w.wcls = if shared_weights != 0 { w.token_embedding_table } else { ptr };
     }
