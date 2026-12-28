@@ -44,7 +44,7 @@ impl Default for TransformerWeights {
     }
 }
 
-struct Transformer {
+pub struct Transformer {
     config: ModelConfig,
     transformer_weight: TransformerWeights,
     run_state: RunState,
