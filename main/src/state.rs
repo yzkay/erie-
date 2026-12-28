@@ -26,21 +26,3 @@ pub struct RunState {
 }
 
 
-impl Default for RunState {
-    fn default() -> Self {
-        Self {
-            x: 0,
-            xb: 0,
-            xb2: 0,
-            hb: 0,
-            hb2: 0,
-            q: 0,
-            k: 0,
-            v: 0,
-            att_v: 0,
-            logits: 0,
-            key_cache: 0,
-            value_cache: 0,
-        }
-    }
-}
