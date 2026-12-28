@@ -25,3 +25,6 @@ venv/
 
 # Local secrets
 .env
+
+# conventions.md
+/main/src/conventions.md
