@@ -8,7 +8,7 @@ pub struct ModelConfig {
     pub n_layers: usize,                          // number of query heads
     pub n_kv_heads: usize,                        // number of KV heads (for KV caching)
     // input specifications
-    pub vocab_size: usize,                        // size of the overall vocab (usually 256 in byte-level)
+    pub vocab_size: i32,                        // size of the overall vocab (usually 256 in byte-level)
     pub seq_len: usize,                           // max sequence length
 }
 

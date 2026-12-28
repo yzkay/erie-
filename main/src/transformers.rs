@@ -7,10 +7,9 @@ use crate::config::CONFIG_SIZE;
 use crate::state::RunState;
 // for mmap
 use memmap2::Mmap;
-use std::mem::size_of;
 
 use std::fs::File;
-use std::io::{self, Read, Error, ErrorKind};
+use std::io::{self, Error, ErrorKind};
 
 // each field stores a position not a weight
 pub struct TransformerWeights {
@@ -28,66 +27,94 @@ pub struct TransformerWeights {
     pub wcls: usize,
 }
 
+impl Default for TransformerWeights {
+    fn default() -> Self {
+        Self {
+            token_embedding_table: 0,
+            rms_att_weight: 0,
+            wq: 0,
+            wk: 0,
+            wv: 0,
+            wo: 0,
+            rms_ffn_weight: 0,
+            w1: 0,
+            w2: 0,
+            w3: 0,
+            rms_final_weight: 0,
+            wcls: 0,
+        }
+    }
+}
+
 struct Transformer {
     config: ModelConfig,
     transformer_weight: TransformerWeights,
     run_state: RunState,
-    fd: i32,
-    data: f32,
-    size: isize,
+    data: Mmap,
 }
 
 impl Transformer {
     pub fn read_checkpoint(
-        self,
+        &self,
         checkpoint: &String,
-        config: &mut ModelConfig,
-        weights: &mut TransformerWeights,
-        file_size: &usize,
-    ) -> Result<(), std::io::Error>{
+    ) -> Result<Transformer, std::io::Error>{
         // check if file is a bin
         if !checkpoint.contains(".bin") {
             return Err(Error::new(ErrorKind::InvalidInput, "File must end in .bin"));
         }
-        // otherwise read file as binary
-        let mut file: File = File::open(checkpoint)?;
-
-        // read into the buffer, so that the contents is already in the file itself
-        let mut buffer = vec![0u8; CONFIG_SIZE as usize];
-        file.read_exact(&mut buffer)?;
-        // determine if the weights can be share (crapy ahh approach)
-        let shared_weights: i32 = if config.vocab_size < 0 {0} else {1};
-        config.vocab_size = config.vocab_size.abs();
-        // mmap, prefered NUll with file size
-        let data = unsafe {
-            Mmap::map(&file)?
+        let file = File::open(checkpoint)?;
+        let data = unsafe { Mmap::map(&file)? };
+        // check for valid data
+        if data.len() < CONFIG_SIZE as usize {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file is too short"));
+        }
+        // ith config number in the file
+        let int = |i: usize| i32::from_le_bytes(data[i * 4..][..4].try_into().unwrap());
+        // build the config files
+        let mut config = ModelConfig {
+            // the index is the position in the file, where n_layers comes before n_heads
+            dim: int(0) as usize,
+            hidden_dim: int(1) as usize,
+            n_layers: int(2) as usize,
+            n_heads: int(3) as usize,
+            n_kv_heads: int(4) as usize,
+            // take the abs
+            vocab_size: int(5),
+            seq_len: int(6) as usize,
         };
-        // sizeof(ModelConfig) / sizeof(f32) = 28 / 4 = 7 -> how many floats fit into element occupied by Config
-        // here we attempt to skip an entire config to lands on the first weights 
-        let weights_ptr = unsafe { data.as_ptr().cast::<f32>().add(7) };
-        Self::memory_map_weights(weights, config, shared_weights);
-        return Ok(())
+        // check if the weight is shared
+        let weight_shared = if config.vocab_size < 0 {0} else {1};
+        // abs vocab_size since it technically cannot be neg
+        config.vocab_size = config.vocab_size.abs();
+        let transformer_weight = self.memory_map_weights(&config, weight_shared);
+        let run_state = RunState::default();
+        return Ok(Transformer { config, transformer_weight, run_state, data })
     }
-
+    // method for getting the weights 
+    pub fn weights(&self) -> &[f32]{
+        return bytemuck::cast_slice(&self.data[CONFIG_SIZE..]);
+    }
     /// fills in where each tensor starts, counted in f32s from the first weight.
     /// it only does addition: save the current position, then step over that tensor.
     pub fn memory_map_weights(
-        w: &mut TransformerWeights,         // the positions to fill in
-        p: &ModelConfig,                    // the sizes, with vocab_size already made positive
+        &self,
+        p: &ModelConfig,                   
         shared_weights: i32
-    ) {
+    ) -> TransformerWeights {
         // usize is 64 bit here, so the multiplications below fit the param counts of 13B+ models
         // quick hand instead of manually assigning everything
+        // as well as making a default transformer weights, then we start adding stuff in
+        let mut w = TransformerWeights::default();
         let dim = p.dim;
         let hidden_dim = p.hidden_dim;
         let n_layers = p.n_layers;
         let n_heads = p.n_heads;
         let n_kv_heads = p.n_kv_heads;
-        let vocab_size = p.vocab_size;
+        // only vocab size is i32 and not usize
+        let vocab_size = p.vocab_size as usize;
         let seq_len = p.seq_len;
         let head_size = dim / n_heads;
 
-        // position 0 is the first weight, right after the config
         let mut ptr: usize = 0;
 
         w.token_embedding_table = ptr;
@@ -120,5 +147,7 @@ impl Transformer {
         ptr += seq_len * head_size / 2;
         // the output matrix is either the embedding again, or stored here at the end
         w.wcls = if shared_weights != 0 { w.token_embedding_table } else { ptr };
+        // return the final transformer
+        return w;
     }
 }
