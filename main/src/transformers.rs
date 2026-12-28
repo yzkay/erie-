@@ -58,8 +58,6 @@ impl Transformer {
         // determine if the weights can be share (crapy ahh approach)
         let shared_weights: i32 = if config.vocab_size < 0 {0} else {1};
         config.vocab_size = config.vocab_size.abs();
-        // figuring out the file size
-        let size_in_bytes: u64 = file.metadata()?.len();
         // mmap, prefered NUll with file size
         let data = unsafe {
             Mmap::map(&file)?
@@ -80,13 +78,13 @@ impl Transformer {
     ) {
         // usize is 64 bit here, so the multiplications below fit the param counts of 13B+ models
         // quick hand instead of manually assigning everything
-        let dim = p.dim as usize;
-        let hidden_dim = p.hidden_dim as usize;
-        let n_layers = p.n_layers as usize;
-        let n_heads = p.n_heads as usize;
-        let n_kv_heads = p.n_kv_heads as usize;
-        let vocab_size = p.vocab_size as usize;
-        let seq_len = p.seq_len as usize;
+        let dim = p.dim;
+        let hidden_dim = p.hidden_dim;
+        let n_layers = p.n_layers;
+        let n_heads = p.n_heads;
+        let n_kv_heads = p.n_kv_heads;
+        let vocab_size = p.vocab_size;
+        let seq_len = p.seq_len;
         let head_size = dim / n_heads;
 
         // position 0 is the first weight, right after the config

@@ -126,7 +126,7 @@ pub fn soft_max(
     }
 }
 
-// sum(1, n, a_i * b_i), same idea as sum_squares
+// sum(1, n, a_i * b_i), same idea as sum_squares 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut sums = [0.0f32; LANES];
     let a_chunks = a.chunks_exact(LANES);
