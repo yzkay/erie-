@@ -1,8 +1,8 @@
 # lm.metal
 
 3 goals
-+ get working cpu base line
-+ get a working gpu baseline  
-+ beat llama cpp in inference
-
-add inference for qwen and oss models from open AI
+[X] get working cpu base line
++ get a working gpu baseline (WORKING ON)
++ beat llama cpp in inference (llama2 7B)
++ inference for qwen + kimi
++ add a proper chat window

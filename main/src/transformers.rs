@@ -52,7 +52,8 @@ struct Transformer {
 }
 
 impl Transformer {
-    pub fn read_checkpoint(
+    // note that build_transformer both read the check points and also build the transformer
+    pub fn build_transformer (
         checkpoint: &String,
     ) -> Result<Transformer, std::io::Error>{
         // check if file is a bin
@@ -156,9 +157,7 @@ impl Transformer {
         // keys and values are smaller than dim when n_kv_heads < n_heads
         let kv_dim = (p.dim * p.n_kv_heads) / p.n_heads;
         let vocab_size = p.vocab_size as usize;
-
         let mut ptr: usize = 0;
-
         // activations
         s.x = ptr;
         ptr += dim;
