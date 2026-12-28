@@ -12,4 +12,4 @@ pub struct ModelConfig {
     pub seq_len: usize,                           // max sequence length
 }
 
-pub const CONFIG_SIZE: i32 = 28;
+pub const CONFIG_SIZE: usize = 28;

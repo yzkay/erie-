@@ -1,6 +1,4 @@
-/*
-layouts for the transformer
-*/
+// layouts for transformer 
 
 use crate::config::ModelConfig;
 use crate::config::CONFIG_SIZE;
@@ -55,7 +53,6 @@ struct Transformer {
 
 impl Transformer {
     pub fn read_checkpoint(
-        &self,
         checkpoint: &String,
     ) -> Result<Transformer, std::io::Error>{
         // check if file is a bin
@@ -65,7 +62,7 @@ impl Transformer {
         let file = File::open(checkpoint)?;
         let data = unsafe { Mmap::map(&file)? };
         // check for valid data
-        if data.len() < CONFIG_SIZE as usize {
+        if data.len() < CONFIG_SIZE {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "file is too short"));
         }
         // ith config number in the file
@@ -86,8 +83,8 @@ impl Transformer {
         let weight_shared = if config.vocab_size < 0 {0} else {1};
         // abs vocab_size since it technically cannot be neg
         config.vocab_size = config.vocab_size.abs();
-        let transformer_weight = self.memory_map_weights(&config, weight_shared);
-        let run_state = RunState::default();
+        let transformer_weight = Self::memmap_weights(&config, weight_shared);
+        let run_state = Self::memmap_run_state(&config);
         return Ok(Transformer { config, transformer_weight, run_state, data })
     }
     // method for getting the weights 
@@ -96,8 +93,7 @@ impl Transformer {
     }
     /// fills in where each tensor starts, counted in f32s from the first weight.
     /// it only does addition: save the current position, then step over that tensor.
-    pub fn memory_map_weights(
-        &self,
+    pub fn memmap_weights(
         p: &ModelConfig,                   
         shared_weights: i32
     ) -> TransformerWeights {
@@ -149,5 +145,49 @@ impl Transformer {
         w.wcls = if shared_weights != 0 { w.token_embedding_table } else { ptr };
         // return the final transformer
         return w;
+    }
+    /// same idea as memory_map_weights, but for the run state buffers.
+    fn memmap_run_state(
+        p: &ModelConfig
+    ) -> RunState {
+        let mut s = RunState::default();
+        let dim = p.dim;
+        let hidden_dim = p.hidden_dim;
+        // keys and values are smaller than dim when n_kv_heads < n_heads
+        let kv_dim = (p.dim * p.n_kv_heads) / p.n_heads;
+        let vocab_size = p.vocab_size as usize;
+
+        let mut ptr: usize = 0;
+
+        // activations
+        s.x = ptr;
+        ptr += dim;
+        s.xb = ptr;
+        ptr += dim;
+        s.xb2 = ptr;
+        ptr += dim;
+        // feed forward
+        s.hb = ptr;
+        ptr += hidden_dim;
+        s.hb2 = ptr;
+        ptr += hidden_dim;
+        // attention
+        s.q = ptr;
+        ptr += dim;
+        s.k = ptr;
+        ptr += kv_dim;
+        s.v = ptr;
+        ptr += kv_dim;
+        s.att_v = ptr;
+        ptr += p.n_heads * p.seq_len;
+        // output
+        s.logits = ptr;
+        ptr += vocab_size;
+        // kv caching
+        s.key_cache = ptr;
+        ptr += p.n_layers * p.seq_len * kv_dim;
+        // last buffer, it takes another n_layers * seq_len * kv_dim
+        s.value_cache = ptr;
+        return s;
     }
 }
