@@ -1,6 +1,8 @@
 // the lmt command: reads the arguments, loads the model and runs it
 // the spec is in design_choices.md
 
+mod chat;     // src/chat.rs, the chat loop
+
 use clap::Parser;
 use engine::{
     sampler::Sampler,
@@ -193,19 +195,6 @@ fn generate(
     Ok(())
 }
 
-/// answers the user, then asks for the next message, until steps tokens are used up
-#[allow(unused_variables)] // remove this line once chat is written
-fn chat(
-    transformer: &mut Transformer,
-    tokenizer: &Tokenizer,
-    sampler: &mut Sampler,
-    user_prompt_cli: &str,
-    system_prompt_cli: &str,
-    steps: usize,
-) -> io::Result<()> {
-    Err(io::Error::other("chat is not written yet"))
-}
-
 fn run() -> Result<(), String> {
     // clap prints --help and the errors about wrong arguments by itself, then exits
     let args = Args::parse();
@@ -249,7 +238,7 @@ fn run() -> Result<(), String> {
     let steps = if args.steps == 0 { seq_len } else { args.steps.min(seq_len) };
 
     let result = if chat_mode {
-        chat(&mut transformer, &tokenizer, &mut sampler, &prompt, &args.system_prompt, steps)
+        chat::chat(&mut transformer, &tokenizer, &mut sampler, &prompt, &args.system_prompt, steps)
     } else {
         generate(&mut transformer, &tokenizer, &mut sampler, &prompt, steps)
     };
