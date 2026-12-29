@@ -6,6 +6,10 @@ const TOKENIZER_PATH: &str = "./main/io/tokenizer.bin";
 
 
 
-fn main() {
+fn chat() {
+    
+}
 
+fn main() {
+    ve
 }
