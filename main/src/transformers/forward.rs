@@ -1,8 +1,14 @@
 // the forward pass
 
-use crate::{config::CONFIG_SIZE, utilities::{dot, matmul, rms_norm, soft_max}};
+use crate::{config::{CONFIG_SIZE, ModelConfig}, utilities::{dot, matmul, rms_norm, soft_max}};
+
+use rayon::prelude::*;
 
 use super::Transformer;
+
+// attention only uses several cores when dim * (tokens so far) is at least this much,
+// because waking the other cores takes longer than a small attention (measured on an M5 Pro)
+const ATT_PARALLEL_MIN_WORK: usize = 350_000;
 
 impl Transformer { 
     /// runs one token through the whole model.
@@ -19,7 +25,6 @@ impl Transformer {
         // get the other stuff in config
         let dim = p.dim;
         let kv_dim = (p.dim * p.n_kv_heads) / p.n_heads;
-        let kv_mul = p.n_heads / p.n_kv_heads;
         let hidden_dim = p.hidden_dim;
         let head_size = dim / p.n_heads;
 
@@ -73,42 +78,11 @@ impl Transformer {
             Self::rope(q, pos, head_size);
             Self::rope(k, pos, head_size);
 
-            // multi head attention
-            for head in 0..p.n_heads {
-                // obtain q for this head
-                // obtaining follows the spec of the dimensions
-                let q = &q[head*head_size..(head+1)*head_size];
-                let start = head * p.seq_len;
-                let att = &mut att_v[start..start + pos + 1];
-                // iterate over the time steps
-                for t in 0..=pos {
-                    // get the key vector for the current head at the current time stamp
-                    let start = loff + (t * kv_dim) + (head / kv_mul) * head_size;
-                    let key = &key_cache[start..start + head_size];
-                    
-                    // calculate the attention score as the dot product of q and key
-                    // dividing by sqrt(head_size) keeps the scores from growing with the head size
-                    let score = dot(q, key) / (head_size as f32).sqrt();
-                    att[t] = score; // save the attention score to the current time token
-                }
-                // turn the scores into shares that add up to 1
-                soft_max(att);
-                // weighted sum of the values then store back to xb
-                let start = head * head_size;
-                // set the activation for the current residual branch all to 0
-                let xb = &mut xb[start..start + head_size];
-                xb.fill(0.0);
-                // perform a weighted sum
-                for t in 0..=pos {
-                    // value vector for the current head
-                    let start = loff + t * kv_dim + (head / kv_mul) * head_size;
-                    let value = &value_cache[start..start + head_size];
-                    // get the attention weight for this step
-                    for l in 0..head_size {
-                        xb[l] += att[t] * value[l];
-                    }
-                }
-            }
+            // multi head attention, only needs the part of the caches that belongs to this layer
+            let keys = &key_cache[loff..loff + p.seq_len * kv_dim];
+            let values = &value_cache[loff..loff + p.seq_len * kv_dim];
+            Self::handle_mha(p, pos, q, keys, values, att_v, xb);
+
             // final matmul to get the output of the attention
             // xb has the outputs of all heads side by side, wo mixes them together
             let wo = w.wo + i * dim * dim;
@@ -161,8 +135,69 @@ impl Transformer {
             }
         }
     }
-    // parallel computing to be done in here
-    fn handle_MHA(&mut self, crit: usize) {
-        
+    /// multi head attention for one layer: every head looks at all tokens up to pos.
+    /// reads q, keys and values, writes the scores to att_v and the result to xb.
+    fn handle_mha(
+        p: &ModelConfig,
+        pos: usize,
+        q: &[f32],              // query of the current token          (dim, )
+        keys: &[f32],           // key cache of this layer             (seq_len, kv_dim)
+        values: &[f32],         // value cache of this layer           (seq_len, kv_dim)
+        att_v: &mut [f32],      // attention scores                    (n_heads, seq_len)
+        xb: &mut [f32],         // output, all heads side by side      (dim, )
+    ) {
+        let head_size = p.dim / p.n_heads;
+        let kv_dim = p.n_kv_heads * head_size;
+        let kv_mul = p.n_heads / p.n_kv_heads; // how many query heads share one kv head
+
+        // the work of one head: att is its row of scores, xb is its part of the output
+        // no two heads share either of them, so they can run at the same time
+        let one_head = |(head, (att, xb)): (usize, (&mut [f32], &mut [f32]))| {
+            // obtain q for this head
+            // obtaining follows the spec of the dimensions
+            let q = &q[head*head_size..(head+1)*head_size];
+            // only the tokens up to pos exist, the rest of the row is unused
+            let att = &mut att[..pos + 1];
+            // iterate over the time steps
+            for t in 0..=pos {
+                // get the key vector for the current head at the current time stamp
+                let start = (t * kv_dim) + (head / kv_mul) * head_size;
+                let key = &keys[start..start + head_size];
+                
+                // calculate the attention score as the dot product of q and key
+                // dividing by sqrt(head_size) keeps the scores from growing with the head size
+                let score = dot(q, key) / (head_size as f32).sqrt();
+                att[t] = score; // save the attention score to the current time token
+            }
+            // turn the scores into shares that add up to 1
+            soft_max(att);
+            // weighted sum of the values then store back to xb
+            // set the activation for the current residual branch all to 0
+            xb.fill(0.0);
+            // perform a weighted sum
+            for t in 0..=pos {
+                // value vector for the current head
+                let start = t * kv_dim + (head / kv_mul) * head_size;
+                let value = &values[start..start + head_size];
+                // get the attention weight for this step
+                for l in 0..head_size {
+                    xb[l] += att[t] * value[l];
+                }
+            }
+        };
+
+        if p.dim * (pos + 1) < ATT_PARALLEL_MIN_WORK {
+            // little work: one core, SIMD inside dot
+            att_v.chunks_mut(p.seq_len)
+                .zip(xb.chunks_mut(head_size))
+                .enumerate()
+                .for_each(one_head);
+        } else {
+            // a lot of work: the heads are split across cores
+            att_v.par_chunks_mut(p.seq_len)
+                .zip(xb.par_chunks_mut(head_size))
+                .enumerate()
+                .for_each(one_head);
+        }
     }
 }
