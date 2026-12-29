@@ -1,4 +1,5 @@
 pub mod config;
+pub mod gguf;
 pub mod measures;
 pub mod sampler;
 pub mod state;
