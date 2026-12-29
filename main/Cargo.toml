@@ -5,9 +5,14 @@ edition = "2024"
 
 [dependencies]
 bytemuck = "1.25.2"
+clap = { version = "4.6.10", features = ["derive"] }
 memmap2 = "0.9.12"
 rand = "0.10.5"
 rayon = "1.12.0"
 
 [lib]
 name = "engine"
+
+[[bin]]
+name = "lmt"
+path = "src/main.rs"

@@ -50,6 +50,13 @@ impl Transformer {
         let buffer = vec![0.0f32; run_state.value_cache + cache_size];
         return Ok(Transformer { config, transformer_weight, run_state, buffer, data })
     }
+    // config is only visible inside the engine, so main.rs gets these two from here
+    pub fn vocab_size(&self) -> usize {
+        self.config.vocab_size as usize
+    }
+    pub fn seq_len(&self) -> usize {
+        self.config.seq_len
+    }
     // method for getting the weights 
     pub fn weights(&self) -> &[f32]{
         return bytemuck::cast_slice(&self.data[CONFIG_SIZE..]);
