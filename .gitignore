@@ -31,3 +31,6 @@ venv/
 
 # the model chosen with lmt --mp
 /main/io/current_model
+
+# the big plan, only for me
+/Plan GGUF, kernels, beat llama.cpp (export).md

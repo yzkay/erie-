@@ -2,7 +2,9 @@
 
 3 goals
 + [DONE] get working cpu base line
-+ []get a working gpu baseline (WORKING ON)
++ [] convert to gguf and inference for other architecture
++ [] get a working gpu baseline (WORKING ON)
 + [] beat llama cpp in inference (llama2 7B)
-+ [] inference for qwen + kimi
 + [] add a proper chat window
++ [] building a server
++ [] really secret stuff 
