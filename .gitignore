@@ -28,3 +28,6 @@ venv/
 
 # conventions.md
 /main/src/conventions.md
+
+# the model chosen with lmt --mp
+/main/io/current_model
