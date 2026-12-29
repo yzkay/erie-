@@ -1,13 +1,18 @@
 // the forward pass
 
-use crate::{config::CONFIG_SIZE, utilities::{matmul, rms_norm}};
+use crate::{config::CONFIG_SIZE, utilities::{dot, matmul, rms_norm, soft_max}};
 
 use super::Transformer;
 
 impl Transformer { 
-    pub fn forward(&mut self, token: usize, pos: usize) {
+    /// runs one token through the whole model.
+    /// token is its id, pos is its place in the text (0 for the first token).
+    /// returns the logits: one score per token in the vocab, higher means more likely to come next.
+    pub fn forward(&mut self, token: usize, pos: usize) -> &[f32] {
         // short hand for convenience
         let p = &self.config;
+        // a bigger pos would write into the kv cache of the next layer
+        assert!(pos < p.seq_len, "pos must be smaller than seq_len");
         // w, s tells where the shit are, we still needs to access the shit
         let w = &self.transformer_weight;
         let s = &self.run_state;
@@ -67,7 +72,80 @@ impl Transformer {
             // put the position into q and k, v is not rotated
             Self::rope(q, pos, head_size);
             Self::rope(k, pos, head_size);
+
+            // multi head attention
+            for head in 0..p.n_heads {
+                // obtain q for this head
+                // obtaining follows the spec of the dimensions
+                let q = &q[head*head_size..(head+1)*head_size];
+                let start = head * p.seq_len;
+                let att = &mut att_v[start..start + pos + 1];
+                // iterate over the time steps
+                for t in 0..=pos {
+                    // get the key vector for the current head at the current time stamp
+                    let start = loff + (t * kv_dim) + (head / kv_mul) * head_size;
+                    let key = &key_cache[start..start + head_size];
+                    
+                    // calculate the attention score as the dot product of q and key
+                    // dividing by sqrt(head_size) keeps the scores from growing with the head size
+                    let score = dot(q, key) / (head_size as f32).sqrt();
+                    att[t] = score; // save the attention score to the current time token
+                }
+                // turn the scores into shares that add up to 1
+                soft_max(att);
+                // weighted sum of the values then store back to xb
+                let start = head * head_size;
+                // set the activation for the current residual branch all to 0
+                let xb = &mut xb[start..start + head_size];
+                xb.fill(0.0);
+                // perform a weighted sum
+                for t in 0..=pos {
+                    // value vector for the current head
+                    let start = loff + t * kv_dim + (head / kv_mul) * head_size;
+                    let value = &value_cache[start..start + head_size];
+                    // get the attention weight for this step
+                    for l in 0..head_size {
+                        xb[l] += att[t] * value[l];
+                    }
+                }
+            }
+            // final matmul to get the output of the attention
+            // xb has the outputs of all heads side by side, wo mixes them together
+            let wo = w.wo + i * dim * dim;
+            matmul(xb2, xb, &weights[wo..wo+dim*dim]);
+            // residual connection back to x
+            for l in 0..dim {
+                x[l] += xb2[l];
+            }
+
+            // ffn rms norm, reads x and writes xb
+            let ffn_norm = w.rms_ffn_weight + i * dim;
+            rms_norm(xb, x, &weights[ffn_norm..ffn_norm+dim]);
+
+            // feed forward (SWIGLU): w2(silu(w1(xb)) * w3(xb))
+            // w1 and w3 go up from dim to hidden_dim, w2 goes back down to dim
+            let w1 = w.w1 + i * hidden_dim * dim;
+            let w2 = w.w2 + i * dim * hidden_dim;
+            let w3 = w.w3 + i * hidden_dim * dim;
+            matmul(hb, xb, &weights[w1..w1+hidden_dim*dim]);
+            matmul(hb2, xb, &weights[w3..w3+hidden_dim*dim]);
+            for l in 0..hidden_dim {
+                // silu(z) = z * sigmoid(z), it decides how much of hb2 gets through
+                let silu = hb[l] * (1.0 / (1.0 + (-hb[l]).exp()));
+                hb[l] = silu * hb2[l];
+            }
+            matmul(xb, hb, &weights[w2..w2+dim*hidden_dim]);
+            // residual connection back to x
+            for l in 0..dim {
+                x[l] += xb[l];
+            }
         }
+
+        // final rms norm, there is only one so no layer offset
+        rms_norm(xb, x, &weights[w.rms_final_weight..w.rms_final_weight+dim]);
+        // compare the result with every token in the vocab to get the logits
+        matmul(logits, xb, &weights[w.wcls..w.wcls+logits.len()*dim]);
+        return logits;
     }   
     /// rotary position embedding: rotates every pair of numbers by an angle that grows with pos.
     /// works for q and k, both are made of heads with head_size numbers each.
@@ -85,6 +163,6 @@ impl Transformer {
     }
     // parallel computing to be done in here
     fn handle_MHA(&mut self, crit: usize) {
-
+        
     }
 }
