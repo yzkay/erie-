@@ -37,7 +37,9 @@ pub mod design {
     }
     #[cfg(test)]
     mod tests {
+        mod tiny_gguf;      // builds small gguf files for the tests below
         mod backend;        // design/tests/backend.rs
+        mod config;
     }
     // running a model
     pub mod inference {
