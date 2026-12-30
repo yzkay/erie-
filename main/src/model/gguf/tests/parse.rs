@@ -99,6 +99,26 @@ fn reads_everything_in_the_file() {
 }
 
 #[test]
+fn a_tensor_shares_the_file() {
+    let (file, data_start) = small_file(4, 2, 2);
+    let layout = parse_bytes("tensor", &file).unwrap();
+    let matrix = layout.move_to_tensor("matrix").unwrap();
+    let norm = layout.move_to_tensor("norm").unwrap();
+    assert!(layout.move_to_tensor("not there").is_err());
+
+    // same place in memory, so nothing was copied
+    assert_eq!(matrix.bytes().as_ptr(), layout.tensor_bytes("matrix").unwrap().as_ptr());
+
+    // the tensors still work after the layout is gone
+    drop(layout);
+    assert_eq!(matrix.bytes(), [7; 36]);
+    assert_eq!(matrix.range, data_start..data_start + 36);
+    assert_eq!(matrix.tensor_type, GGMLType::GGML_TYPE_Q4_0);
+    assert_eq!((matrix.input_size, matrix.output_size), (32, 2));
+    assert_eq!((norm.input_size, norm.output_size), (2, 1));
+}
+
+#[test]
 fn gives_the_same_result_every_time() {
     let (file, _) = small_file(4, 2, 2);
     let first = parse_bytes("same", &file).unwrap();

@@ -2,10 +2,11 @@
 // to read the gguf file, we attempt to slice across the file itself
 // follows this specification https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
 
+use std::sync::Arc;
 use memmap2::Mmap;
 use crate::error::ReaderError;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(u8)]
 #[allow(nonstandard_style)]
 pub enum GGMLType {
@@ -105,12 +106,12 @@ pub struct GGUFTensorInfoType  {
 }
 
 // everything we know about the file
-// it owns the mmap, so the tensor data stays readable as long as the layout lives
+// the mmap is shared with the tensors (Arc), the file stays open as long as one of them still uses it
 pub struct GGUFLayoutType {
     pub header: GGUFHeaderType,
     pub tensor_infos: Vec<GGUFTensorInfoType>,
     pub alignment: u64,
-    pub mmap: Mmap,
+    pub mmap: Arc<Mmap>,
     // where the tensor data starts in the file, it goes on until the end
     pub data_start: usize,
     // 

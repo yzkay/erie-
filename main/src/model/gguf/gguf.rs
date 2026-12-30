@@ -1,6 +1,7 @@
-use std::{fs::File, path::Path};
+use std::{fs::File, ops::Range, path::Path, sync::Arc};
 use memmap2::Mmap;
 use crate::error::ReaderError;
+use crate::model::design::layout::tensor::Tensor;
 // super is the folder, so these are the two files next to this one
 use super::gguf_layout::{
     GGUFHeaderType, GGUFLayoutType, GGUFMetadataKvType, GGUFMetadataValueType, GGUFTensorInfoType,
@@ -79,21 +80,45 @@ impl GGUFLayoutType {
         gguf_utils::take(file_as_bytes, &mut ptr, padding_len)?;
 
         let layout = GGUFLayoutType {
-            header, tensor_infos, alignment, mmap, data_start
+            header, tensor_infos, alignment, mmap: Arc::new(mmap), data_start
         };
         Ok(layout)
     }
-    // the bytes of one tensor, a view into the file, nothing is copied
-    pub fn tensor_bytes(&self, name: &str) -> Result<&[u8], ReaderError> {
+    // looks up a tensor by name: its entry in the list, and where its bytes are in the file
+    fn find_tensor(&self, name: &str) -> Result<(&GGUFTensorInfoType, Range<usize>), ReaderError> {
         for tensor_t in &self.tensor_infos {
             if tensor_t.name == name {
                 let start = self.data_start.saturating_add(tensor_t.offset as usize);
                 let end = start.saturating_add(tensor_t.size_in_bytes()?);
-                return self.mmap.get(start..end)
-                    .ok_or_else(|| ReaderError::new(format!("{name} goes past the end of the file")));
+                if end > self.mmap.len() {
+                    return Err(ReaderError::new(format!("{name} goes past the end of the file")));
+                }
+                return Ok((tensor_t, start..end));
             }
         }
         Err(ReaderError::new(format!("the file has no tensor called {name}")))
+    }
+    // the bytes of one tensor, a view into the file, nothing is copied
+    pub fn tensor_bytes(&self, name: &str) -> Result<&[u8], ReaderError> {
+        let (_, range) = self.find_tensor(name)?;
+        Ok(&self.mmap[range])
+    }
+    // creates the Tensor that the model works with, call it once per tensor while loading
+    // the weights are not copied, the clone below only shares the file
+    pub fn move_to_tensor(&self, name: &str) -> Result<Tensor, ReaderError> {
+        let (tensor_t, range) = self.find_tensor(name)?;
+        // only a mixture of experts (Moonlight) has 3, that needs its own handling
+        if tensor_t.n_dim > 2 {
+            return Err(ReaderError::new(format!("{name} has {} dimensions, a Tensor can have at most 2", tensor_t.n_dim)));
+        }
+        Ok(Tensor {
+            mmap: Arc::clone(&self.mmap),
+            range,
+            tensor_type: tensor_t.tensor_type,
+            // the file lists the length of a row first
+            input_size: tensor_t.dimensions[0] as usize,
+            output_size: tensor_t.dimensions[1] as usize,
+        })
     }
     // we have to loop over header since it is specified in the header
     // get the alignment, most files don't store it, then it is 32

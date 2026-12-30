@@ -64,9 +64,63 @@ impl From<ReaderError> for String {
     }
 }
 
+/// something went wrong with a model, either while loading it or while running it
+#[derive(Debug)]
+pub enum ModelError {
+    Load(String),       // a missing tensor, a wrong shape, an unknown architecture
+    Forward(String),    // a position past the end of the context, an unknown token id
+}
+
+impl LmErrors for ModelError {
+    fn message(&self) -> &str {
+        match self {
+            ModelError::Load(message) => message,
+            ModelError::Forward(message) => message,
+        }
+    }
+}
+
+impl fmt::Display for ModelError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ModelError::Load(message) => write!(f, "could not load the model: {message}"),
+            ModelError::Forward(message) => write!(f, "could not run the model: {message}"),
+        }
+    }
+}
+
+impl Error for ModelError {}
+
+// the file is only read while loading, so a ReaderError always becomes a Load error
+impl From<ReaderError> for ModelError {
+    fn from(error: ReaderError) -> Self {
+        ModelError::Load(error.to_string())
+    }
+}
+
+impl From<ModelError> for String {
+    fn from(error: ModelError) -> Self {
+        error.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_error_becomes_a_load_error() {
+        fn load() -> Result<(), ModelError> {
+            Err(ReaderError::at(24, "file ends too early"))?
+        }
+        let error = load().unwrap_err();
+        assert!(matches!(error, ModelError::Load(_)));
+        assert_eq!(error.to_string(), "could not load the model: file ends too early (at byte 24)");
+
+        let error = ModelError::Forward("position 256 is past the end".into());
+        assert_eq!(error.message(), "position 256 is past the end");
+        assert_eq!(error.to_string(), "could not run the model: position 256 is past the end");
+    }
 
     #[test]
     fn shows_the_position_only_if_known() {

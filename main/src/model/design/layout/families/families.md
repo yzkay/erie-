@@ -1,0 +1,1 @@
+defines the structure for each of the model
