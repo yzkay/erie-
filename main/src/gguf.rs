@@ -202,6 +202,7 @@ struct GGUFLayoutType {
     data_start: usize,
 }
 
+
 impl GGUFLayoutType {
     pub fn parse(path: &str) -> Result<GGUFLayoutType, ReaderError> {
         // check if the gguf file exists within ./main/io
@@ -216,7 +217,7 @@ impl GGUFLayoutType {
         // unsafe because the bytes would change under us if another program edits the file while we read it
         let mmap = unsafe { Mmap::map(&file)? };
         // now start loading
-        let mut file_as_bytes: &[u8] = &mmap;
+        let file_as_bytes: &[u8] = &mmap;
         let mut ptr: usize = 0;
         // following the diagram
         // take the magic number
