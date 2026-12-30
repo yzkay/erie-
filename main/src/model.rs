@@ -30,6 +30,15 @@ pub mod design {
             pub mod qwen_layouts;
         }
     }
+    // how the math runs: Cpu now, Metal later
+    pub mod backend {
+        pub mod backend;
+        pub mod cpu;
+    }
+    #[cfg(test)]
+    mod tests {
+        mod backend;        // design/tests/backend.rs
+    }
     // running a model
     pub mod inference {
         pub mod cli;
