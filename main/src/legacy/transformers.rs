@@ -4,8 +4,8 @@
 mod forward;    // src/transformers/forward.rs, the forward pass
 mod init;       // src/transformers/init.rs, reads the checkpoint and sets everything up
 
-use crate::config::ModelConfig;
-use crate::state::RunState;
+use crate::legacy::config::ModelConfig;
+use crate::legacy::state::RunState;
 // for mmap
 use memmap2::Mmap;
 

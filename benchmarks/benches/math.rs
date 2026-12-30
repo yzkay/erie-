@@ -1,8 +1,8 @@
-// benchmarks for engine::utilities, run with: cargo bench
+// benchmarks for engine::legacy::utilities, run with: cargo bench
 
 use benchmarks::random_vec;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use engine::utilities::{matmul, rms_norm, soft_max};
+use engine::legacy::utilities::{matmul, rms_norm, soft_max};
 use std::hint::black_box;
 
 // throughput is in weights per second

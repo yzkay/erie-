@@ -1,9 +1,9 @@
 // reads the checkpoint and builds the transformer
 
 use super::{Transformer, TransformerWeights};
-use crate::config::ModelConfig;
-use crate::config::CONFIG_SIZE;
-use crate::state::RunState;
+use crate::legacy::config::ModelConfig;
+use crate::legacy::config::CONFIG_SIZE;
+use crate::legacy::state::RunState;
 // for mmap
 use memmap2::Mmap;
 

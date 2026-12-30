@@ -1,6 +1,6 @@
 // the forward pass
 
-use crate::{config::{CONFIG_SIZE, ModelConfig}, utilities::{dot, matmul, rms_norm, soft_max}};
+use crate::legacy::{config::{CONFIG_SIZE, ModelConfig}, utilities::{dot, matmul, rms_norm, soft_max}};
 
 use rayon::prelude::*;
 

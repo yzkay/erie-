@@ -4,7 +4,7 @@
 mod chat;     // src/chat.rs, the chat loop
 
 use clap::Parser;
-use engine::{
+use engine::legacy::{
     sampler::Sampler,
     tokenizer::{Tokenizer, write_piece},
     transformers::Transformer,

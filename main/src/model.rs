@@ -26,7 +26,7 @@ pub mod design {
         pub mod families {
             pub mod deepseek_layouts;
             pub mod llama_layouts;
-            pub mod mistal_layouts;
+            pub mod mistral_layouts;
             pub mod qwen_layouts;
         }
     }

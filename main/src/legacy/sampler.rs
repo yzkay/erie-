@@ -1,7 +1,7 @@
 // picks the next token from the logits
 // port of the sampler in run.c, the random numbers come from the rand crate
 
-use crate::utilities::soft_max;
+use crate::legacy::utilities::soft_max;
 
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};

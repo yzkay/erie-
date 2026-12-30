@@ -1,6 +1,6 @@
 // the chat loop of lmt, for models that were trained with the llama 2 chat format
 
-use engine::{
+use engine::legacy::{
     sampler::Sampler,
     tokenizer::{Tokenizer, write_piece},
     transformers::Transformer,
