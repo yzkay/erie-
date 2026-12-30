@@ -43,12 +43,13 @@ pub mod design {
         mod config;
         mod block;
         mod load;
+        mod tokenizer;
     }
     // running a model
     pub mod inference {
         pub mod cli;
         pub mod forward;
-        pub mod tokenizer;
+        pub mod tokenizer;  // text <-> token ids, with shimmytok
     }
 }
 
