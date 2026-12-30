@@ -1,0 +1,1 @@
+READ here for more details on model itself, and the structure of the kernel

@@ -1,0 +1,120 @@
+use std::{fs::File, path::Path};
+use memmap2::Mmap;
+use crate::error::ReaderError;
+// super is the folder, so these are the two files next to this one
+use super::gguf_layout::{
+    GGUFHeaderType, GGUFLayoutType, GGUFMetadataKvType, GGUFMetadataValueType, GGUFTensorInfoType,
+};
+use super::gguf_utils::{self, get_tensor_type, get_value_for_value_type};
+
+const DIR: &str = "./main/io";
+
+
+impl GGUFLayoutType {
+    pub fn parse(path: &str) -> Result<GGUFLayoutType, ReaderError> {
+        // check if the gguf file exists within ./main/io
+        let dir = Path::new(DIR);
+        let file_path = dir.join(format!("{}.gguf", path));
+        if !file_path.exists() {
+            return Err(ReaderError::new(format!("{} does not exist, check the name", file_path.display())));
+        }
+        // open up the file and read to buffer
+        // ? returns early if this fails, and turns the io error into a ReaderError
+        let file = File::open(&file_path)?;
+        // unsafe because the bytes would change under us if another program edits the file while we read it
+        let mmap = unsafe { Mmap::map(&file)? };
+        // now start loading
+        let file_as_bytes: &[u8] = &mmap;
+        let mut ptr: usize = 0;
+        // following the diagram
+        // take the magic number
+        let magic = gguf_utils::take(file_as_bytes, &mut ptr, 4)?;
+        if magic != b"GGUF" {
+            return Err(ReaderError::new(format!("File: {} is not in correct gguf format", path)))
+        }
+        let mut header = GGUFHeaderType::default();
+        header.gguf_version = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
+        // check for version 3
+        if header.gguf_version != 3 {
+            return Err(ReaderError::new(format!("File: {} version is not 3", path)))
+        }
+        header.magic_number = u32::from_le_bytes(*b"GGUF");
+        header.tensor_count = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+        header.metadata_kv_count = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+        // get metadata_kv
+        // every entry is: key, type of the value, value. the next one starts right after it
+        for _ in 0..header.metadata_kv_count {
+            let key = gguf_utils::read_string(file_as_bytes, &mut ptr)?;
+            let value_type = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
+            let val = get_value_for_value_type(file_as_bytes, &mut ptr, value_type)?;
+            header.metadata_kv.push(GGUFMetadataKvType { key, val });
+        }
+        // read the tensors info
+        // every entry is: name, number of dimensions, the dimensions, type, offset
+        // note than in the doc "n-th tensor to (n+1)"
+        let mut tensor_infos: Vec<GGUFTensorInfoType> = Vec::new();
+        for _ in 0..header.tensor_count {
+            let mut tensor_t = GGUFTensorInfoType::default();
+            tensor_t.name = gguf_utils::read_string(file_as_bytes, &mut ptr)?;
+            // stored as a u32, not a u64
+            tensor_t.n_dim = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?) as u64;
+            if tensor_t.n_dim > 4 {
+                return Err(ReaderError::at(ptr, format!("{} has {} dimensions, at most 4 are allowed", tensor_t.name, tensor_t.n_dim)));
+            }
+            // only n_dim numbers are in the file, the rest of the array stays 1
+            for i in 0..tensor_t.n_dim as usize {
+                tensor_t.dimensions[i] = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+            }
+            let type_id = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
+            tensor_t.tensor_type = get_tensor_type(type_id)?;
+            // counted from the start of the tensor data, not from the start of the file
+            tensor_t.offset = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+            tensor_infos.push(tensor_t);
+        }
+        // skip the padding, after this ptr is at the start of the tensor data
+        // a tensor starts at data_start + its offset
+        let alignment = Self::calculate_alignment(&header)?;
+        let data_start = Self::align_offset(ptr as u64, alignment) as usize;
+        let padding_len = data_start - ptr;
+        gguf_utils::take(file_as_bytes, &mut ptr, padding_len)?;
+
+        let layout = GGUFLayoutType {
+            header, tensor_infos, alignment, mmap, data_start
+        };
+        Ok(layout)
+    }
+    // the bytes of one tensor, a view into the file, nothing is copied
+    pub fn tensor_bytes(&self, name: &str) -> Result<&[u8], ReaderError> {
+        for tensor_t in &self.tensor_infos {
+            if tensor_t.name == name {
+                let start = self.data_start.saturating_add(tensor_t.offset as usize);
+                let end = start.saturating_add(tensor_t.size_in_bytes()?);
+                return self.mmap.get(start..end)
+                    .ok_or_else(|| ReaderError::new(format!("{name} goes past the end of the file")));
+            }
+        }
+        Err(ReaderError::new(format!("the file has no tensor called {name}")))
+    }
+    // we have to loop over header since it is specified in the header
+    // get the alignment, most files don't store it, then it is 32
+    fn calculate_alignment(header: &GGUFHeaderType) -> Result<u64, ReaderError> {
+        for kv in &header.metadata_kv {
+            if kv.key == "general.alignment" {
+                return match kv.val {
+                    GGUFMetadataValueType::Uint32(n) if n > 0 => Ok(n as u64),
+                    _ => Err(ReaderError::new("general.alignment has to be a u32 above 0")),
+                };
+            }
+        }
+        Ok(32)
+    }
+    // rounds offset up to the next multiple of alignment
+    // the last % keeps an offset that is already a multiple where it is
+    fn align_offset(offset: u64, alignment: u64) -> u64 {
+        return offset + (alignment - (offset % alignment)) % alignment;
+    }
+}
+/*
+Usage:
+let gguf_instance: GGUFLayout = GGUFLayout::parse(path);
+*/
