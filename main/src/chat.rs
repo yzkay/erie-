@@ -1,7 +1,8 @@
 // the chat loop of lmt, for models that were trained with the llama 2 chat format
 
 use crate::runner::Runner;
-use engine::legacy::{sampler::Sampler, tokenizer::write_piece};
+use engine::legacy::tokenizer::write_piece;
+use engine::model::design::inference::sampler::Sampler;
 use std::io::{self, Write};
 
 /// answers the user, then asks for the next message, until steps tokens are used up.

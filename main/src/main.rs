@@ -5,7 +5,8 @@ mod chat;     // src/chat.rs, the chat loop
 mod runner;   // src/runner.rs, the old engine for .bin, the new one for .gguf
 
 use clap::Parser;
-use engine::legacy::{sampler::Sampler, tokenizer::write_piece};
+use engine::legacy::tokenizer::write_piece;
+use engine::model::design::inference::sampler::Sampler;
 use runner::Runner;
 use std::io::{self, Write};
 use std::path::Path;
@@ -232,7 +233,7 @@ fn run() -> Result<(), String> {
     // a .gguf runs on the new engine, a .bin on the old one
     let mut runner = Runner::open(IO_DIR, &model, &args.tokenizer_path)?;
     let vocab_size = runner.vocab_size();
-    let mut sampler = Sampler::build_sampler(vocab_size, args.temperature, args.topp, args.seed);
+    let mut sampler = Sampler::new(vocab_size, args.temperature, args.topp, args.seed);
 
     // the kv cache only has room for seq_len tokens
     let seq_len = runner.seq_len();

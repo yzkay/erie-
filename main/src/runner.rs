@@ -119,7 +119,7 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine::legacy::sampler::sample_argmax;
+    use engine::model::design::inference::sampler::sample_argmax;
 
     const IO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/io");
     const TOKENIZER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/io/tokenizer.bin");
