@@ -43,6 +43,7 @@ pub mod design {
         mod config;
         mod basic;
         mod block;
+        mod load;
     }
     // running a model
     pub mod inference {
