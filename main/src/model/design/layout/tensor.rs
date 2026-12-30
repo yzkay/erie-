@@ -18,4 +18,10 @@ impl Tensor {
     pub fn bytes(&self) -> &[u8] {
         &self.mmap[self.range.clone()]
     }
+
+    // the numbers of an F32 tensor, like the weights of a norm
+    // the file keeps every tensor aligned to 32 bytes, so this never fails for F32
+    pub fn as_f32(&self) -> &[f32] {
+        bytemuck::cast_slice(self.bytes())
+    }
 }

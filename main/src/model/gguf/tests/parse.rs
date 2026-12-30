@@ -3,7 +3,9 @@
 
 use std::{env, fs, path::Path, process};
 use crate::error::ReaderError;
-use crate::model::gguf::gguf_layout::{GGMLType, GGUFLayoutType, GGUFMetadataValueType::*};
+use crate::model::gguf::gguf_layout::{
+    GGMLType, GGUFHeaderType, GGUFLayoutType, GGUFMetadataKvType, GGUFMetadataValueType::*,
+};
 
 fn add_string(file: &mut Vec<u8>, text: &str) {
     file.extend((text.len() as u64).to_le_bytes());
@@ -189,4 +191,54 @@ fn real_models_give_the_known_numbers() {
         let end = data_start + last.offset as usize + last.size_in_bytes().unwrap();
         assert_eq!(end, layout.mmap.len(), "{name}");
     }
+}
+
+#[test]
+fn metadata_by_key() {
+    let mut header = GGUFHeaderType::default();
+    let entries = [
+        ("small", Uint32(6)),
+        ("big", Uint64(131072)),
+        ("eps", Float32(1e-5)),
+        ("arch", String("llama".into())),
+        ("signed", Int32(-1)),
+    ];
+    for (key, val) in entries {
+        header.metadata_kv.push(GGUFMetadataKvType { key: key.into(), val });
+    }
+
+    assert_eq!(header.get("small"), Some(&Uint32(6)));
+    assert_eq!(header.get("missing"), None);
+
+    // both sizes of whole numbers work
+    assert_eq!(header.get_number("small").unwrap(), 6);
+    assert_eq!(header.get_number("big").unwrap(), 131072);
+    // missing, or the wrong type, is an error
+    assert!(header.get_number("missing").unwrap_err().to_string().contains("has no missing"));
+    assert!(header.get_number("signed").unwrap_err().to_string().contains("not a whole number"));
+
+    // with a default: only a missing key takes it
+    assert_eq!(header.get_number_or("missing", 32).unwrap(), 32);
+    assert_eq!(header.get_number_or("small", 32).unwrap(), 6);
+    assert!(header.get_number_or("arch", 32).is_err());
+
+    assert_eq!(header.get_f32_or("eps", 1.0).unwrap(), 1e-5);
+    assert_eq!(header.get_f32_or("missing", 10000.0).unwrap(), 10000.0);
+    assert!(header.get_f32_or("small", 1.0).is_err());
+
+    assert_eq!(header.get_str("arch").unwrap(), "llama");
+    assert!(header.get_str("small").is_err());
+    assert!(header.get_str("missing").is_err());
+}
+
+#[test]
+fn optional_tensors_and_f32_numbers() {
+    let (file, _) = small_file(4, 2, 2);
+    let layout = parse_bytes("optional", &file).unwrap();
+    assert!(layout.has_tensor("matrix"));
+    assert!(layout.has_tensor("norm"));
+    assert!(!layout.has_tensor("output.weight"));
+
+    let norm = layout.move_to_tensor("norm").unwrap();
+    assert_eq!(norm.as_f32(), [1.5, -2.0]);
 }

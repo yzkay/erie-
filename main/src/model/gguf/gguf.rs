@@ -120,6 +120,10 @@ impl GGUFLayoutType {
             output_size: tensor_t.dimensions[1] as usize,
         })
     }
+    // for tensors that only some models have, like output.weight or rope_freqs.weight
+    pub fn has_tensor(&self, name: &str) -> bool {
+        self.tensor_infos.iter().any(|tensor_t| tensor_t.name == name)
+    }
     // we have to loop over header since it is specified in the header
     // get the alignment, most files don't store it, then it is 32
     fn calculate_alignment(header: &GGUFHeaderType) -> Result<u64, ReaderError> {
@@ -139,6 +143,55 @@ impl GGUFLayoutType {
         return offset + (alignment - (offset % alignment)) % alignment;
     }
 }
+// looking up metadata by its key, used by Config and later the tokenizer
+impl GGUFHeaderType {
+    // the value of a key, None if the file doesn't have it
+    pub fn get(&self, key: &str) -> Option<&GGUFMetadataValueType> {
+        for kv in &self.metadata_kv {
+            if kv.key == key {
+                return Some(&kv.val);
+            }
+        }
+        None
+    }
+
+    // a whole number like block_count, files store it as u32 or u64
+    pub fn get_number(&self, key: &str) -> Result<usize, ReaderError> {
+        match self.get(key) {
+            Some(GGUFMetadataValueType::Uint32(n)) => Ok(*n as usize),
+            Some(GGUFMetadataValueType::Uint64(n)) => Ok(*n as usize),
+            Some(_) => Err(ReaderError::new(format!("{key} is not a whole number"))),
+            None => Err(ReaderError::new(format!("the file has no {key}"))),
+        }
+    }
+
+    // same, but a missing key gives the default instead of an error
+    // a key that is there but has the wrong type is still an error
+    pub fn get_number_or(&self, key: &str, default: usize) -> Result<usize, ReaderError> {
+        match self.get(key) {
+            None => Ok(default),
+            Some(_) => self.get_number(key),
+        }
+    }
+
+    // a number with a fraction, like the norm epsilon, missing gives the default
+    pub fn get_f32_or(&self, key: &str, default: f32) -> Result<f32, ReaderError> {
+        match self.get(key) {
+            None => Ok(default),
+            Some(GGUFMetadataValueType::Float32(n)) => Ok(*n),
+            Some(_) => Err(ReaderError::new(format!("{key} is not an f32"))),
+        }
+    }
+
+    pub fn get_str(&self, key: &str) -> Result<&str, ReaderError> {
+        match self.get(key) {
+            Some(GGUFMetadataValueType::String(text)) => Ok(text),
+            Some(_) => Err(ReaderError::new(format!("{key} is not a string"))),
+            None => Err(ReaderError::new(format!("the file has no {key}"))),
+        }
+    }
+}
+
 /*
 Usage:
 let gguf_instance: GGUFLayout = GGUFLayout::parse(path);
