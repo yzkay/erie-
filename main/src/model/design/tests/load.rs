@@ -74,6 +74,7 @@ fn real_models() {
         ("stories15M-q4_0", 6, 32000),
         ("tinyllama-1.1b-chat-v1.0.Q4_0", 22, 32000),       // output.weight is Q6_K
         ("Llama-3.2-1B-Instruct-Q4_0", 16, 128256),         // token_embd.weight is Q6_K, 2 ffn_down are Q4_1
+        ("llama-2-7b-chat.Q4_0", 32, 32000),                // GGUF version 2, output.weight is Q6_K
     ];
     for (name, layers, vocab_size) in models {
         if !folder.join(format!("{name}.gguf")).exists() {

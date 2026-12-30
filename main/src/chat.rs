@@ -66,15 +66,19 @@ pub fn chat(
                 writeln!(out)?;
             } else {
                 let piece = runner.decode(token, next);
-                // answers start with a space, but there already is one after "Assistant:"
+                // answers start with a space, but there already is one after "Assistant:".
+                // some models (Llama 2 chat) first write a lone space token, so this goes on
+                // until something is printed
                 let piece = match first {
                     true => piece.strip_prefix(b" ").unwrap_or(&piece),
                     false => &piece,
                 };
                 write_piece(&mut out, piece)?;
                 out.flush()?;
+                if !piece.is_empty() {
+                    first = false;
+                }
             }
-            first = false;
             token = next;
         }
     }

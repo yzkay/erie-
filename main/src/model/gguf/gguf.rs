@@ -35,9 +35,10 @@ impl GGUFLayoutType {
         }
         let mut header = GGUFHeaderType::default();
         header.gguf_version = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
-        // check for version 3
-        if header.gguf_version != 3 {
-            return Err(ReaderError::new(format!("File: {} version is not 3", path)))
+        // versions 2 and 3 have the same layout, 3 only added big endian files (which are not read here).
+        // version 1 used u32 for the counts and lengths, so it can't be read with this code
+        if header.gguf_version != 2 && header.gguf_version != 3 {
+            return Err(ReaderError::new(format!("File: {} is GGUF version {}, only 2 and 3 can be read", path, header.gguf_version)))
         }
         header.magic_number = u32::from_le_bytes(*b"GGUF");
         header.tensor_count = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);

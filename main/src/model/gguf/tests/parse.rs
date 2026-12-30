@@ -138,12 +138,16 @@ fn broken_files_give_an_error() {
     let mut wrong_magic = good.clone();
     wrong_magic[0] = b'X';
     let mut wrong_version = good.clone();
-    wrong_version[4] = 2;
+    wrong_version[4] = 1;
+    // version 2 has the same layout as 3: older files, like TheBloke's Llama 2 ones
+    let mut version_2 = good.clone();
+    version_2[4] = 2;
+    assert_eq!(parse_bytes("version-2", &version_2).unwrap().header.gguf_version, 2);
 
     // the file, and what the message has to say
     let cases = [
         (wrong_magic, "not in correct gguf format"),
-        (wrong_version, "version is not 3"),
+        (wrong_version, "is GGUF version 1, only 2 and 3 can be read"),
         (small_file(13, 2, 2).0, "unknown metadata value type 13"),
         (small_file(4, 5, 2).0, "5 dimensions"),
         (small_file(4, 2, 4).0, "tensor type 4 is not supported"),
