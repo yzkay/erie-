@@ -2,13 +2,11 @@
 // the spec is in design_choices.md
 
 mod chat;     // src/chat.rs, the chat loop
+mod runner;   // src/runner.rs, the old engine for .bin, the new one for .gguf
 
 use clap::Parser;
-use engine::legacy::{
-    sampler::Sampler,
-    tokenizer::{Tokenizer, write_piece},
-    transformers::Transformer,
-};
+use engine::legacy::{sampler::Sampler, tokenizer::write_piece};
+use runner::Runner;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -24,22 +22,23 @@ const DEFAULT_MODEL: &str = "model.bin";
 
 const EXAMPLES: &str = "\
 examples:
+  lmt --mp stories15M.gguf
   lmt --mp -b \"model.bin\"
   lmt --in \"Hi my name is john\" --config -t 0.5 -p 0.8 -s 42
   lmt --chat \"Hi my name is john\"";
 
 // everything the user can set on the command line.
 // clap reads the arguments into this struct, and the /// comments become the --help text
-/// runs llama2.c models, use it from the root of the repo
+/// runs llama2.c (.bin) and GGUF (.gguf) models, use it from the root of the repo
 #[derive(Parser, Debug)]
 #[command(name = "lmt", arg_required_else_help = true, after_help = EXAMPLES)]
 struct Args {
     // in an Option<Option<String>> the outer one says if the flag was given,
     // and the inner one if there was text after it
-    /// choose the model in ./main/io, it is remembered for the next runs
+    /// choose the model in ./main/io (.bin or .gguf), it is remembered for the next runs
     #[arg(long, value_name = "NAME")]
     mp: Option<Option<String>>,
-    /// the model is a .bin file, the only kind for now. goes after --mp
+    /// the model is a .bin file. goes after --mp
     #[arg(short = 'b', value_name = "NAME", requires = "mp")]
     bin: Option<String>,
     /// show all of the models in ./main/io
@@ -55,7 +54,7 @@ struct Args {
     /// 0 = generate, 1 = chat
     #[arg(short = 'm', value_name = "INT", default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=1))]
     mode: u8,
-    /// path to the tokenizer
+    /// path to the tokenizer, only for .bin models (a .gguf has its own)
     #[arg(short = 'z', value_name = "PATH", default_value = TOKENIZER_PATH)]
     tokenizer_path: String,
     /// system prompt, only for chat
@@ -115,7 +114,7 @@ fn list_models() -> Result<(), String> {
     let mut names: Vec<String> = folder
         .flatten()
         .map(|file| file.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".bin") && name != "tokenizer.bin")
+        .filter(|name| is_model_file(name))
         .collect();
     names.sort();
     if names.is_empty() {
@@ -125,6 +124,11 @@ fn list_models() -> Result<(), String> {
         println!("{name}");
     }
     Ok(())
+}
+
+/// a .bin (but not the tokenizer) or a .gguf
+fn is_model_file(name: &str) -> bool {
+    (name.ends_with(".bin") && name != "tokenizer.bin") || name.ends_with(".gguf")
 }
 
 /// the model from --mp, or else the one from last time, or else DEFAULT_MODEL
@@ -152,14 +156,13 @@ fn choose_model(from_args: &Option<String>) -> Result<String, String> {
 
 /// writes text that continues the prompt, until steps tokens or until the model ends the text
 fn generate(
-    transformer: &mut Transformer,
-    tokenizer: &Tokenizer,
+    runner: &mut Runner,
     sampler: &mut Sampler,
     prompt: &str,
     steps: usize,
 ) -> io::Result<()> {
     // bos is on, so there is always at least one token
-    let prompt_tokens = tokenizer.encode(prompt, true, false);
+    let prompt_tokens = runner.encode(prompt)?;
     let mut token = prompt_tokens[0];
     let mut out = io::stdout().lock();
     // the clock starts after the first token, which is slower because the file is still being read
@@ -167,7 +170,7 @@ fn generate(
     let mut timed_tokens = 0;
 
     for pos in 0..steps {
-        let logits = transformer.forward(token, pos);
+        let logits = runner.forward(token, pos)?;
         // inside the prompt the next token is already known, after it the sampler picks one
         let next = match prompt_tokens.get(pos + 1) {
             Some(&known) => known,
@@ -176,11 +179,11 @@ fn generate(
         if start.is_some() {
             timed_tokens += 1;
         }
-        // token 1 (bos) separates texts, so the model is done
-        if next == 1 {
+        // bos separates texts, eos ends one: the model is done
+        if runner.is_end(next) {
             break;
         }
-        write_piece(&mut out, tokenizer.decode(token, next))?;
+        write_piece(&mut out, &runner.decode(token, next))?;
         // show it now, not when the line is full
         out.flush()?;
         token = next;
@@ -226,21 +229,19 @@ fn run() -> Result<(), String> {
     let chat_mode = args.chat.is_some() || args.mode == 1;
     let prompt = args.chat.or(args.input).flatten().unwrap_or_default();
 
-    let mut transformer = Transformer::build_transformer(&format!("{IO_DIR}/{model}"))
-        .map_err(|e| format!("can't load the model {model}: {e}"))?;
-    let vocab_size = transformer.vocab_size();
-    let tokenizer = Tokenizer::build_tokenizer(&args.tokenizer_path, vocab_size)
-        .map_err(|e| format!("can't load the tokenizer {}: {e}", args.tokenizer_path))?;
+    // a .gguf runs on the new engine, a .bin on the old one
+    let mut runner = Runner::open(IO_DIR, &model, &args.tokenizer_path)?;
+    let vocab_size = runner.vocab_size();
     let mut sampler = Sampler::build_sampler(vocab_size, args.temperature, args.topp, args.seed);
 
     // the kv cache only has room for seq_len tokens
-    let seq_len = transformer.seq_len();
+    let seq_len = runner.seq_len();
     let steps = if args.steps == 0 { seq_len } else { args.steps.min(seq_len) };
 
     let result = if chat_mode {
-        chat::chat(&mut transformer, &tokenizer, &mut sampler, &prompt, &args.system_prompt, steps)
+        chat::chat(&mut runner, &mut sampler, &prompt, &args.system_prompt, steps)
     } else {
-        generate(&mut transformer, &tokenizer, &mut sampler, &prompt, steps)
+        generate(&mut runner, &mut sampler, &prompt, steps)
     };
     result.map_err(|e| e.to_string())
 }
@@ -284,6 +285,12 @@ mod tests {
         let args = parse(&["--chat", "-t", "0"]).unwrap();
         assert_eq!((args.chat, args.temperature), (Some(None), 0.0));
         assert_eq!(parse(&["--in", "Hi", "--peek"]).unwrap().peek, Some(5));
+    }
+
+    #[test]
+    fn list_shows_bin_and_gguf_models() {
+        assert!(is_model_file("stories15M.bin") && is_model_file("stories15M.gguf"));
+        assert!(!is_model_file("tokenizer.bin") && !is_model_file("desc.md") && !is_model_file("current_model"));
     }
 
     #[test]
