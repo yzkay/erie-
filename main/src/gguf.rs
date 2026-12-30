@@ -222,10 +222,14 @@ impl GGUFLayoutType {
         // take the magic number
         let magic = gguf_utils::take(file_as_bytes, &mut ptr, 4)?;
         if magic != b"GGUF" {
-            return Err(ReaderError::new(format!("file {} is not in correct gguf format", path)))
+            return Err(ReaderError::new(format!("File: {} is not in correct gguf format", path)))
         }
         let mut header = GGUFHeaderType::default();
         header.gguf_version = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
+        // check for version 3
+        if header.gguf_version != 3 {
+            return Err(ReaderError::new(format!("File: {} version is not 3", path)))
+        }
         header.magic_number = u32::from_le_bytes(*b"GGUF");
         header.tensor_count = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
         header.metadata_kv_count = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
