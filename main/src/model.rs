@@ -42,6 +42,7 @@ pub mod design {
         mod backend;        // design/tests/backend.rs
         mod config;
         mod basic;
+        mod block;
     }
     // running a model
     pub mod inference {
