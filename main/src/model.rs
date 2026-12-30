@@ -17,6 +17,7 @@ pub mod design {
     // the parts a model is built from
     pub mod layout {
         pub mod attention;
+        pub mod basic;          // Linear, RmsNorm, Embedding
         pub mod block;
         pub mod config;
         pub mod ffn;
@@ -40,6 +41,7 @@ pub mod design {
         mod tiny_gguf;      // builds small gguf files for the tests below
         mod backend;        // design/tests/backend.rs
         mod config;
+        mod basic;
     }
     // running a model
     pub mod inference {
