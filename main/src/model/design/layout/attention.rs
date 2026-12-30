@@ -2,7 +2,7 @@
 
 use crate::error::ModelError;
 use crate::model::design::backend::backend::{Backend, RopeStyle};
-use crate::model::design::layout::basic::Linear;
+use crate::model::design::layout::block::Linear;
 use crate::model::design::layout::config::Config;
 use crate::model::gguf::gguf_layout::{GGMLType, GGUFLayoutType};
 

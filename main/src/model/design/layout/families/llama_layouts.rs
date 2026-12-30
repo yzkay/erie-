@@ -4,8 +4,7 @@
 use crate::error::ModelError;
 use crate::model::design::backend::backend::{Backend, RopeStyle};
 use crate::model::design::layout::attention::load_rope_freqs;
-use crate::model::design::layout::basic::{Embedding, Linear, RmsNorm};
-use crate::model::design::layout::block::Block;
+use crate::model::design::layout::block::{Block, Embedding, Linear, RmsNorm};
 use crate::model::design::layout::config::Config;
 use crate::model::design::layout::model_layout::{Model, ModelInfo};
 use crate::model::gguf::gguf_layout::GGUFLayoutType;
