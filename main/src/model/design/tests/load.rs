@@ -68,27 +68,21 @@ fn the_tiny_llama_runs() {
 #[test]
 fn real_models() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("io");
-    // name, and the error it gives, None if it loads
+    // name, layers, vocab size
     let models = [
-        ("stories15M", None),
-        ("stories15M-q4_0", None),
-        ("tinyllama-1.1b-chat-v1.0.Q4_0", Some("output.weight is GGML_TYPE_Q6_K, lmt can't read that yet")),
-        ("Llama-3.2-1B-Instruct-Q4_0", Some("token_embd.weight is GGML_TYPE_Q6_K, lmt can't read that yet")),
+        ("stories15M", 6, 32000),
+        ("stories15M-q4_0", 6, 32000),
+        ("tinyllama-1.1b-chat-v1.0.Q4_0", 22, 32000),       // output.weight is Q6_K
+        ("Llama-3.2-1B-Instruct-Q4_0", 16, 128256),         // token_embd.weight is Q6_K, 2 ffn_down are Q4_1
     ];
-    for (name, expected) in models {
+    for (name, layers, vocab_size) in models {
         if !folder.join(format!("{name}.gguf")).exists() {
             println!("{name} is not downloaded, skipped");
             continue;
         }
         let layout = GGUFLayoutType::parse(folder.join(name).to_str().unwrap()).unwrap();
-        match (load_model(&layout, Cpu), expected) {
-            (Ok(model), None) => {
-                let info = model.info();
-                assert_eq!((info.layers, info.vocab_size), (6, 32000), "{name}");
-            }
-            (Err(error), Some(expected)) => assert!(error.to_string().contains(expected), "{name}: {error}"),
-            (Ok(_), Some(expected)) => panic!("{name} loaded, expected: {expected}"),
-            (Err(error), None) => panic!("{name}: {error}"),
-        }
+        let model = load_model(&layout, Cpu).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let info = model.info();
+        assert_eq!((info.layers, info.vocab_size), (layers, vocab_size), "{name}");
     }
 }

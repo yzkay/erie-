@@ -16,7 +16,7 @@ impl Backend for Cpu {
     type Weights = Tensor;
 
     fn supports(&self, tensor_type: GGMLType) -> bool {
-        matches!(tensor_type, GGML_TYPE_F32 | GGML_TYPE_Q4_0 | GGML_TYPE_Q8_0)
+        matches!(tensor_type, GGML_TYPE_F32 | GGML_TYPE_Q4_0 | GGML_TYPE_Q4_1 | GGML_TYPE_Q8_0 | GGML_TYPE_Q6_K)
     }
 
     fn buffer(&mut self, len: usize) -> Vec<f32> {
@@ -54,6 +54,16 @@ impl Backend for Cpu {
             GGML_TYPE_Q8_0 => {
                 for (block, out) in bytes.chunks_exact(Q8_0_BYTES).zip(out.chunks_exact_mut(BLOCK)) {
                     out.copy_from_slice(&q8_0_block(block));
+                }
+            }
+            GGML_TYPE_Q4_1 => {
+                for (block, out) in bytes.chunks_exact(Q4_1_BYTES).zip(out.chunks_exact_mut(BLOCK)) {
+                    out.copy_from_slice(&q4_1_block(block));
+                }
+            }
+            GGML_TYPE_Q6_K => {
+                for (block, out) in bytes.chunks_exact(Q6_K_BYTES).zip(out.chunks_exact_mut(SUPER_BLOCK)) {
+                    out.copy_from_slice(&q6_k_block(block));
                 }
             }
             other => panic!("get_row can't read {other:?}, load should have refused it"),
@@ -196,19 +206,27 @@ const BLOCK: usize = 32;
 const Q4_0_BYTES: usize = 2 + BLOCK / 2;
 // Q8_0 block: scale (f16, 2 bytes), then 32 i8
 const Q8_0_BYTES: usize = 2 + BLOCK;
+// Q4_1 block: scale (f16), minimum (f16), then 16 bytes with two 4 bit numbers each
+const Q4_1_BYTES: usize = 2 + 2 + BLOCK / 2;
+// the K types keep 256 numbers per block (a "super block" of 16 groups of 16)
+const SUPER_BLOCK: usize = 256;
+// Q6_K block: 128 bytes of low 4 bits, 64 bytes of high 2 bits, 16 i8 scales, then the scale d (f16)
+const Q6_K_BYTES: usize = SUPER_BLOCK / 2 + SUPER_BLOCK / 4 + SUPER_BLOCK / 16 + 2;
 
 // the bytes of one row of w
 fn row_bytes(w: &Tensor, row: usize) -> &[u8] {
     let n = w.input_size;
-    let size = match w.tensor_type {
-        GGML_TYPE_F32 => n * 4,
-        GGML_TYPE_Q4_0 => n / BLOCK * Q4_0_BYTES,
-        GGML_TYPE_Q8_0 => n / BLOCK * Q8_0_BYTES,
+    // (numbers per block, bytes per block)
+    let (block, block_bytes) = match w.tensor_type {
+        GGML_TYPE_F32 => (1, 4),
+        GGML_TYPE_Q4_0 => (BLOCK, Q4_0_BYTES),
+        GGML_TYPE_Q4_1 => (BLOCK, Q4_1_BYTES),
+        GGML_TYPE_Q8_0 => (BLOCK, Q8_0_BYTES),
+        GGML_TYPE_Q6_K => (SUPER_BLOCK, Q6_K_BYTES),
         other => panic!("the Cpu backend can't read {other:?}, load should have refused it"),
     };
-    if w.tensor_type != GGML_TYPE_F32 {
-        assert_eq!(n % BLOCK, 0, "rows of {n} numbers don't split into blocks of {BLOCK}");
-    }
+    assert_eq!(n % block, 0, "rows of {n} numbers don't split into blocks of {block}");
+    let size = n / block * block_bytes;
     &w.bytes()[row * size..(row + 1) * size]
 }
 
@@ -219,6 +237,13 @@ fn dot_row(w: &Tensor, row: usize, x: &[f32]) -> f32 {
         GGML_TYPE_F32 => dot(bytemuck::cast_slice(bytes), x),
         GGML_TYPE_Q4_0 => simd::dot_q4_0(bytes, x),
         GGML_TYPE_Q8_0 => simd::dot_q8_0(bytes, x),
+        // no SIMD loop for these yet: unpack a block, then dot it with its piece of x
+        GGML_TYPE_Q4_1 => bytes.chunks_exact(Q4_1_BYTES).zip(x.chunks_exact(BLOCK))
+            .map(|(block, x)| dot(&q4_1_block(block), x))
+            .sum(),
+        GGML_TYPE_Q6_K => bytes.chunks_exact(Q6_K_BYTES).zip(x.chunks_exact(SUPER_BLOCK))
+            .map(|(block, x)| dot(&q6_k_block(block), x))
+            .sum(),
         other => panic!("matmul can't read {other:?}, load should have refused it"),
     }
 }
@@ -256,6 +281,53 @@ pub fn q8_0_block(block: &[u8]) -> [f32; BLOCK] {
     let mut out = [0.0; BLOCK];
     for (o, &byte) in out.iter_mut().zip(&block[2..Q8_0_BYTES]) {
         *o = byte as i8 as f32 * scale;
+    }
+    out
+}
+
+// the 32 numbers of a Q4_1 block
+// like Q4_0, but the 4 bit number n stands for n * scale + min (no - 8)
+// from dequantize_row_q4_1 in llama.cpp's ggml-quants.c
+pub fn q4_1_block(block: &[u8]) -> [f32; BLOCK] {
+    let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    let min = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
+    let mut out = [0.0; BLOCK];
+    for (j, &byte) in block[4..Q4_1_BYTES].iter().enumerate() {
+        out[j] = (byte & 0x0F) as f32 * scale + min;
+        out[j + BLOCK / 2] = (byte >> 4) as f32 * scale + min;
+    }
+    out
+}
+
+// the 256 numbers of a Q6_K block
+// each number has 6 bits: the low 4 are in ql, the high 2 in qh. 0..=63 stands for (q - 32)
+// every group of 16 numbers has its own i8 scale, and all of them are times d
+// the bits are spread out: the 256 numbers are two halves of 128, and in each half byte l of ql and qh
+// hold a piece of the numbers l, l + 32, l + 64 and l + 96
+// from dequantize_row_q6_K in llama.cpp's ggml-quants.c
+pub fn q6_k_block(block: &[u8]) -> [f32; SUPER_BLOCK] {
+    let (ql, rest) = block.split_at(SUPER_BLOCK / 2);
+    let (qh, rest) = rest.split_at(SUPER_BLOCK / 4);
+    let (scales, d) = rest.split_at(SUPER_BLOCK / 16);
+    let d = f16_to_f32(u16::from_le_bytes([d[0], d[1]]));
+    let mut out = [0.0; SUPER_BLOCK];
+    for half in 0..2 {
+        // this half's 64 bytes of ql, 32 of qh, 8 scales and 128 numbers
+        let ql = &ql[half * 64..];
+        let qh = &qh[half * 32..];
+        let scales = &scales[half * 8..];
+        let out = &mut out[half * 128..];
+        for l in 0..32 {
+            let group = l / 16;
+            let q1 = (ql[l] & 0xF) | ((qh[l] & 3) << 4);
+            let q2 = (ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4);
+            let q3 = (ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4);
+            let q4 = (ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4);
+            for (k, q) in [q1, q2, q3, q4].into_iter().enumerate() {
+                let scale = d * scales[group + 2 * k] as i8 as f32;
+                out[l + 32 * k] = scale * (q as i32 - 32) as f32;
+            }
+        }
     }
     out
 }

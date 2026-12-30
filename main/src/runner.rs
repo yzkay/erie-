@@ -162,12 +162,18 @@ mod tests {
         assert!(text.starts_with("Once upon a time, there was"), "{text}");
     }
 
+    // only opened, not run: a 1B model is slow in a debug build
     #[test]
-    fn a_model_lmt_cant_read_is_a_clear_error() {
-        if !std::path::Path::new(IO).join("tinyllama-1.1b-chat-v1.0.Q4_0.gguf").exists() {
-            return;
+    fn tinyllama_and_llama_3_2_open() {
+        for (name, seq_len, vocab_size, eos) in [
+            ("tinyllama-1.1b-chat-v1.0.Q4_0.gguf", 2048, 32000, 2),
+            ("Llama-3.2-1B-Instruct-Q4_0.gguf", 4096, 128256, 128009),
+        ] {
+            if !std::path::Path::new(IO).join(name).exists() {
+                continue;
+            }
+            let runner = Runner::open(IO, name, TOKENIZER).unwrap();
+            assert_eq!((runner.seq_len(), runner.vocab_size(), runner.eos()), (seq_len, vocab_size, eos), "{name}");
         }
-        let error = Runner::open(IO, "tinyllama-1.1b-chat-v1.0.Q4_0.gguf", TOKENIZER).err().unwrap();
-        assert_eq!(error, "could not load the model: output.weight is GGML_TYPE_Q6_K, lmt can't read that yet");
     }
 }

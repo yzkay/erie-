@@ -62,6 +62,25 @@ fn q4_0_table() -> Tensor {
     tensor(&bytes, GGML_TYPE_Q4_0, 32, 2)
 }
 
+// a Q4_1 block, the same bytes as in the gguf script below:
+//   scale 0.5 (0x3800), min -1.0 (0xBC00), number j = (5j + 3) % 16, byte j = number j | number j + 16 << 4
+fn q4_1_table() -> Tensor {
+    let numbers = |j: usize| ((5 * j + 3) % 16) as u8;
+    let mut bytes = vec![0x00, 0x38, 0x00, 0xBC];
+    bytes.extend((0..16).map(|j| numbers(j) | numbers(j + 16) << 4));
+    tensor(&bytes, GGML_TYPE_Q4_1, 32, 1)
+}
+
+// a Q6_K block, the same bytes as in the gguf script below:
+//   ql[i] = (7i + 1) % 256, qh[i] = (13i + 5) % 256, scales[i] = 3i - 20, d = 0.125 (0x3000)
+fn q6_k_table() -> Tensor {
+    let mut bytes: Vec<u8> = (0..128).map(|i| ((7 * i + 1) % 256) as u8).collect();
+    bytes.extend((0..64).map(|i| ((13 * i + 5) % 256) as u8));
+    bytes.extend((0..16).map(|i| (3 * i - 20) as i8 as u8));
+    bytes.extend([0x00, 0x30]);
+    tensor(&bytes, GGML_TYPE_Q6_K, 256, 1)
+}
+
 #[track_caller]
 fn assert_close(got: &[f32], want: &[f32]) {
     assert_eq!(got.len(), want.len(), "got {got:?}, want {want:?}");
@@ -84,10 +103,10 @@ fn cpu_makes_buffers() {
 #[test]
 fn cpu_reads_the_types_it_has_math_for() {
     let cpu = Cpu;
-    for tensor_type in [GGML_TYPE_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0] {
+    for tensor_type in [GGML_TYPE_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K] {
         assert!(cpu.supports(tensor_type), "{tensor_type:?}");
     }
-    for tensor_type in [GGML_TYPE_F16, GGML_TYPE_Q4_1, GGML_TYPE_Q6_K] {
+    for tensor_type in [GGML_TYPE_F16, GGML_TYPE_Q5_0, GGML_TYPE_Q4_K] {
         assert!(!cpu.supports(tensor_type), "{tensor_type:?}");
     }
 }
@@ -138,6 +157,35 @@ fn get_row_unpacks_q4_0() {
     assert_eq!(out, want);
 }
 
+// Q4_1 and Q6_K: the expected numbers come from llama.cpp's own unpacking, the gguf Python package
+// (pip install gguf), on the same bytes as q4_1_table and q6_k_table:
+//   from gguf.quants import dequantize; from gguf import GGMLQuantizationType as T
+//   dequantize(np.frombuffer(block, dtype=np.uint8), T.Q4_1)      (or T.Q6_K)
+#[test]
+fn get_row_unpacks_q4_1() {
+    let mut cpu = Cpu;
+    let mut out = cpu.buffer(32);
+    cpu.get_row(&mut out, &q4_1_table(), 0);
+    let first_16 = [0.5, 3.0, 5.5, 0.0, 2.5, 5.0, -0.5, 2.0, 4.5, -1.0, 1.5, 4.0, 6.5, 1.0, 3.5, 6.0];
+    // numbers j and j + 16 are the same here, (5j + 3) % 16 repeats after 16
+    assert_eq!(out, [first_16, first_16].concat());
+}
+
+#[test]
+fn get_row_unpacks_q6_k() {
+    let mut cpu = Cpu;
+    let mut out = cpu.buffer(256);
+    cpu.get_row(&mut out, &q6_k_table(), 0);
+    // one or two numbers from each group of 16, and from both halves of 128
+    let want = [
+        (0, 37.5), (1, -20.0), (15, 55.0), (16, 31.875), (31, 46.75), (32, 26.25), (47, -17.5), (63, -13.75),
+        (64, 32.0), (95, 1.875), (96, 4.5), (127, 1.375), (128, -7.5), (160, -18.75), (200, -34.0), (255, -78.125),
+    ];
+    for (i, value) in want {
+        assert_eq!(out[i], value, "number {i}");
+    }
+}
+
 #[test]
 #[should_panic(expected = "row 3 of a table with 3 rows")]
 fn get_row_past_the_end_is_refused() {
@@ -178,6 +226,16 @@ fn matmul_q8_0() {
     assert_close(&out, &[8.5, -8.75]);
 }
 
+// x = ((37j % 101) - 50) / 50, dequantize(...) @ x in the gguf script
+#[test]
+fn matmul_q6_k() {
+    let mut cpu = Cpu;
+    let x: Vec<f32> = (0..256).map(|j| ((j * 37 % 101) as f32 - 50.0) / 50.0).collect();
+    let mut out = cpu.buffer(1);
+    cpu.matmul(&mut out, 0, &x, &q6_k_table());
+    assert_close(&out, &[-309.5575]);
+}
+
 #[test]
 fn matmul_q4_0() {
     let mut cpu = Cpu;
@@ -192,10 +250,11 @@ fn matmul_q4_0() {
 fn matmul_is_the_dot_with_each_row() {
     let mut cpu = Cpu;
     let x: Vec<f32> = (0..32).map(|j| (j as f32 * 0.37).sin()).collect();
-    for w in [q8_0_table(), q4_0_table()] {
-        let mut out = cpu.buffer(2);
+    for w in [q8_0_table(), q4_0_table(), q4_1_table()] {
+        let rows = w.output_size;
+        let mut out = cpu.buffer(rows);
         cpu.matmul(&mut out, 0, &x, &w);
-        for row in 0..2 {
+        for row in 0..rows {
             let mut unpacked = cpu.buffer(32);
             cpu.get_row(&mut unpacked, &w, row);
             let want: f32 = unpacked.iter().zip(&x).map(|(a, b)| a * b).sum();

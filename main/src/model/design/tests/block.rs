@@ -1,6 +1,6 @@
 // Linear, RmsNorm, Embedding, rope frequencies, and loading Attention, FeedForward and Block
 
-use super::tiny_gguf::{TinyGguf, F32, Q4_1, Q8_0};
+use super::tiny_gguf::{TinyGguf, F16, F32, Q8_0};
 use crate::model::design::backend::backend::{Backend, RopeStyle};
 use crate::model::design::backend::cpu::Cpu;
 use crate::model::design::layout::attention::{load_rope_freqs, rope_freqs, Attention};
@@ -24,7 +24,7 @@ fn correct_tensors_load() {
 #[test]
 fn wrong_tensors_are_refused() {
     let file = TinyGguf::llama()
-        .tensor("blk.0.attn_q.weight", &[64, 64], Q4_1)
+        .tensor("blk.0.attn_q.weight", &[64, 64], F16)
         .tensor("blk.0.attn_norm.weight", &[64], Q8_0)
         .tensor("output_norm.weight", &[32], F32);
     let layout = file.parse("basic-wrong").unwrap();
@@ -42,7 +42,7 @@ fn wrong_tensors_are_refused() {
     assert!(error(linear(&mut cpu, "blk.0.attn_k.weight", 64, 64)).contains("has 32 rows of 64, expected 64 rows of 64"));
     assert!(error(norm(&mut cpu, "output_norm.weight", 64)).contains("has 1 rows of 32"));
     // a type the backend can't read
-    assert!(error(linear(&mut cpu, "blk.0.attn_q.weight", 64, 64)).contains("GGML_TYPE_Q4_1, lmt can't read that yet"));
+    assert!(error(linear(&mut cpu, "blk.0.attn_q.weight", 64, 64)).contains("GGML_TYPE_F16, lmt can't read that yet"));
     // a norm that is not F32
     assert!(error(norm(&mut cpu, "blk.0.attn_norm.weight", 64)).contains("a norm has to be F32"));
     // not in the file

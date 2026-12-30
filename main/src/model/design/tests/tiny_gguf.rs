@@ -7,6 +7,7 @@ use crate::error::ReaderError;
 use crate::model::gguf::gguf_layout::GGUFLayoutType;
 
 pub const F32: u32 = 0;
+pub const F16: u32 = 1;
 pub const Q4_0: u32 = 2;
 pub const Q4_1: u32 = 3;
 pub const Q8_0: u32 = 8;
@@ -136,6 +137,7 @@ fn size(dimensions: &[u64], type_id: u32) -> u64 {
     let weights: u64 = dimensions.iter().product();
     let (block_weights, block_bytes) = match type_id {
         F32 => (1, 4),
+        F16 => (1, 2),
         Q4_0 => (32, 18),
         Q4_1 => (32, 20),
         Q8_0 => (32, 34),
