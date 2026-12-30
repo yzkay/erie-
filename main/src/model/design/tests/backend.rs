@@ -1,10 +1,12 @@
-// the Cpu backend: setup, and every math function next to what PyTorch gives for the same input
+// the Cpu backend: setup, every math function next to what PyTorch gives for the same input,
+// and the SIMD loops next to the scalar ones
 // the expected numbers were made with torch 2.16, the line above each one says how
 
 use std::sync::Arc;
 use memmap2::MmapMut;
 use crate::model::design::backend::backend::{Backend, RopeStyle};
 use crate::model::design::backend::cpu::{f16_to_f32, softmax, Cpu};
+use crate::model::design::backend::simd::{self, scalar};
 use crate::model::design::layout::tensor::Tensor;
 use crate::model::gguf::gguf_layout::GGMLType::{self, *};
 
@@ -339,4 +341,99 @@ fn softmax_does_not_overflow() {
     let mut x = [1000.0, 1000.0];
     softmax(&mut x);
     assert_eq!(x, [0.5, 0.5]);
+}
+
+/* ------------------------------ simd ------------------------------ */
+
+// the same random numbers every run (xorshift)
+struct Random(u64);
+
+impl Random {
+    fn byte(&mut self) -> u8 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 24) as u8
+    }
+    // -1..1
+    fn number(&mut self) -> f32 {
+        self.byte() as f32 / 127.5 - 1.0
+    }
+    fn numbers(&mut self, n: usize) -> Vec<f32> {
+        (0..n).map(|_| self.number()).collect()
+    }
+}
+
+// SIMD adds in another order than the scalar loop, so the last bits can differ
+// the error is measured against the sum of |a * b|, not the result, because the result can be close to 0
+#[track_caller]
+fn assert_same_sum(got: f32, want: f32, size: f32) {
+    assert!((got - want).abs() <= 1e-5 * size.max(1.0), "simd {got}, scalar {want}");
+}
+
+// lengths that don't fill the last 16 too, so the leftover loop runs
+#[test]
+fn simd_dot_is_the_scalar_dot() {
+    let mut random = Random(1);
+    for n in [0, 1, 3, 4, 15, 16, 17, 31, 32, 33, 64, 100, 288, 1000] {
+        let (a, b) = (random.numbers(n), random.numbers(n));
+        let size = scalar::dot(&a.iter().map(|v| v.abs()).collect::<Vec<_>>(), &b.iter().map(|v| v.abs()).collect::<Vec<_>>());
+        assert_same_sum(simd::dot(&a, &b), scalar::dot(&a, &b), size);
+    }
+}
+
+// random bytes hit every i8 (-128 too) and every 4 bit number, the scale bytes are kept to small normal f16
+#[test]
+fn simd_quantized_dots_are_the_scalar_ones() {
+    let mut random = Random(2);
+    for n_blocks in [1, 2, 3, 8, 24] {
+        let x = random.numbers(32 * n_blocks);
+        for (block_bytes, simd_dot, scalar_dot, unpack) in [
+            (34, simd::dot_q8_0 as fn(&[u8], &[f32]) -> f32, scalar::dot_q8_0 as fn(&[u8], &[f32]) -> f32, GGML_TYPE_Q8_0),
+            (18, simd::dot_q4_0, scalar::dot_q4_0, GGML_TYPE_Q4_0),
+        ] {
+            let mut blocks = Vec::new();
+            for _ in 0..n_blocks {
+                // f16 with exponent 6 or 7: scales from about 0.002 to 0.016, positive and negative
+                blocks.extend([random.byte(), 0x18 | (random.byte() & 0x07) | (random.byte() & 0x80)]);
+                blocks.extend((2..block_bytes).map(|_| random.byte()));
+            }
+            // the size of the sum, from the unpacked weights
+            let w = tensor(&blocks, unpack, 32 * n_blocks, 1);
+            let mut unpacked = vec![0.0; 32 * n_blocks];
+            Cpu.get_row(&mut unpacked, &w, 0);
+            let size: f32 = unpacked.iter().zip(&x).map(|(w, x)| (w * x).abs()).sum();
+            assert_same_sum(simd_dot(&blocks, &x), scalar_dot(&blocks, &x), size);
+        }
+    }
+}
+
+// a whole matmul with many rows, against the dot of each unpacked row
+#[test]
+fn matmul_of_random_rows() {
+    let mut random = Random(3);
+    let (rows, cols) = (20, 96);
+    let x = random.numbers(cols);
+    let f32_numbers = random.numbers(rows * cols);
+    // scale 0x2C00 = 1/16, the numbers are random
+    let (mut q8, mut q4) = (Vec::new(), Vec::new());
+    for _ in 0..rows * cols / 32 {
+        let numbers: Vec<u8> = (0..32).map(|_| random.byte()).collect();
+        q8.extend(q8_0_block(0x2C00, |j| numbers[j] as i8));
+        q4.extend(q4_0_block(0x2C00, |j| numbers[j] & 0x0F));
+    }
+    for w in [
+        f32_tensor(&f32_numbers, cols, rows),
+        tensor(&q8, GGML_TYPE_Q8_0, cols, rows),
+        tensor(&q4, GGML_TYPE_Q4_0, cols, rows),
+    ] {
+        let mut out = vec![0.0; rows];
+        Cpu.matmul(&mut out, 0, &x, &w);
+        for row in 0..rows {
+            let mut unpacked = vec![0.0; cols];
+            Cpu.get_row(&mut unpacked, &w, row);
+            let size: f32 = unpacked.iter().zip(&x).map(|(w, x)| (w * x).abs()).sum();
+            assert_same_sum(out[row], scalar::dot(&unpacked, &x), size);
+        }
+    }
 }

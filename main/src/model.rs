@@ -34,6 +34,7 @@ pub mod design {
     pub mod backend {
         pub mod backend;
         pub mod cpu;
+        pub mod simd;       // the inner loops of cpu.rs, with NEON
     }
     #[cfg(test)]
     mod tests {

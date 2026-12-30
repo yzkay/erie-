@@ -1,9 +1,11 @@
 // the CPU backend: memory is a Vec<f32>, weights are read straight from the mmap
 // every function says the shapes that go in and come out, and the PyTorch call it does the same as
 // all buffers are flat: a shape like [n_heads, head_dim] means head h starts at h * head_dim
+// the inner loops of matmul, attention and rms_norm are in simd.rs
 
 use crate::error::ModelError;
 use crate::model::design::backend::backend::{Backend, RopeStyle};
+use crate::model::design::backend::simd::{self, dot};
 use crate::model::design::layout::tensor::Tensor;
 use crate::model::gguf::gguf_layout::GGMLType::{self, *};
 
@@ -29,7 +31,7 @@ impl Backend for Cpu {
     fn weights(&mut self, tensor: Tensor) -> Tensor {
         tensor
     }
-
+    // 
     fn view(buffer: &Vec<f32>) -> &[f32] {
         buffer
     }
@@ -77,7 +79,7 @@ impl Backend for Cpu {
         let weight = weight.as_f32();
         let n = weight.len();
         let x = &x[..n];
-        let mean_square = x.iter().map(|v| v * v).sum::<f32>() / n as f32;
+        let mean_square = dot(x, x) / n as f32;
         let scale = 1.0 / (mean_square + eps).sqrt();
         for ((o, &v), &w) in out[..n].iter_mut().zip(x).zip(weight) {
             *o = v * scale * w;
@@ -215,22 +217,10 @@ fn dot_row(w: &Tensor, row: usize, x: &[f32]) -> f32 {
     let bytes = row_bytes(w, row);
     match w.tensor_type {
         GGML_TYPE_F32 => dot(bytemuck::cast_slice(bytes), x),
-        GGML_TYPE_Q4_0 => bytes
-            .chunks_exact(Q4_0_BYTES)
-            .zip(x.chunks_exact(BLOCK))
-            .map(|(block, x)| dot(&q4_0_block(block), x))
-            .sum(),
-        GGML_TYPE_Q8_0 => bytes
-            .chunks_exact(Q8_0_BYTES)
-            .zip(x.chunks_exact(BLOCK))
-            .map(|(block, x)| dot(&q8_0_block(block), x))
-            .sum(),
+        GGML_TYPE_Q4_0 => simd::dot_q4_0(bytes, x),
+        GGML_TYPE_Q8_0 => simd::dot_q8_0(bytes, x),
         other => panic!("matmul can't read {other:?}, load should have refused it"),
     }
-}
-
-pub fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 // x = e^(x - max) / sum, the max is taken away first so e^x can't overflow
