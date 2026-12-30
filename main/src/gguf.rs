@@ -5,6 +5,7 @@
 use std::{fs::File, path::Path};
 use memmap2::Mmap;
 use crate::error::ReaderError;
+use crate::gguf_utils;
 
 const DIR: &str = "./main/io";
 
@@ -80,33 +81,6 @@ enum GGUFMetadataValueType {
     Float64(f64),                       // 12
 }
 
-// the next n bytes, and moves ptr past them
-// every read goes through here, so only this function has to check for the end of the file
-fn take<'a>(bytes: &'a [u8], ptr: &mut usize, n: usize) -> Result<&'a [u8], ReaderError> {
-    let left = &bytes[*ptr..];
-    if n > left.len() {
-        return Err(ReaderError::at(*ptr, "the file ends too early"));
-    }
-    *ptr += n;
-    Ok(&left[..n])
-}
-
-// same as take, but as an array, which is what from_le_bytes wants
-// N is worked out by the compiler: u32::from_le_bytes needs [u8; 4], so N is 4
-fn read<const N: usize>(bytes: &[u8], ptr: &mut usize) -> Result<[u8; N], ReaderError> {
-    let mut array = [0; N];
-    array.copy_from_slice(take(bytes, ptr, N)?);
-    Ok(array)
-}
-
-// a string is its length (u64), then that many bytes
-fn read_string(bytes: &[u8], ptr: &mut usize) -> Result<String, ReaderError> {
-    let start = *ptr;
-    let len = u64::from_le_bytes(read(bytes, ptr)?) as usize;
-    let text = take(bytes, ptr, len)?;
-    String::from_utf8(text.to_vec()).map_err(|_| ReaderError::at(start, "this string is not valid UTF-8"))
-}
-
 // reads one metadata value, value_type is the id that stands in front of it in the file
 fn get_value_for_value_type(
     bytes: &[u8],
@@ -115,32 +89,46 @@ fn get_value_for_value_type(
 ) -> Result<GGUFMetadataValueType, ReaderError> {
     use GGUFMetadataValueType::*;
     Ok(match value_type {
-        0 => Uint8(u8::from_le_bytes(read(bytes, ptr)?)),
-        1 => Int8(i8::from_le_bytes(read(bytes, ptr)?)),
-        2 => Uint16(u16::from_le_bytes(read(bytes, ptr)?)),
-        3 => Int16(i16::from_le_bytes(read(bytes, ptr)?)),
-        4 => Uint32(u32::from_le_bytes(read(bytes, ptr)?)),
-        5 => Int32(i32::from_le_bytes(read(bytes, ptr)?)),
-        6 => Float32(f32::from_le_bytes(read(bytes, ptr)?)),
-        7 => Bool(u8::from_le_bytes(read(bytes, ptr)?) != 0),
-        8 => String(read_string(bytes, ptr)?),
+        0 => Uint8(u8::from_le_bytes(gguf_utils::read::<1>(bytes, ptr)?)),
+        1 => Int8(i8::from_le_bytes(gguf_utils::read::<1>(bytes, ptr)?)),
+        2 => Uint16(u16::from_le_bytes(gguf_utils::read::<2>(bytes, ptr)?)),
+        3 => Int16(i16::from_le_bytes(gguf_utils::read::<2>(bytes, ptr)?)),
+        4 => Uint32(u32::from_le_bytes(gguf_utils::read::<4>(bytes, ptr)?)),
+        5 => Int32(i32::from_le_bytes(gguf_utils::read::<4>(bytes, ptr)?)),
+        6 => Float32(f32::from_le_bytes(gguf_utils::read::<4>(bytes, ptr)?)),
+        7 => Bool(u8::from_le_bytes(gguf_utils::read::<1>(bytes, ptr)?) != 0),
+        8 => String(gguf_utils::read_string(bytes, ptr)?),
         9 => {
             // the type is written once, all items share it
-            let item_type = u32::from_le_bytes(read(bytes, ptr)?);
-            let count = u64::from_le_bytes(read(bytes, ptr)?);
+            let item_type = u32::from_le_bytes(gguf_utils::read::<4>(bytes, ptr)?);
+            let count = u64::from_le_bytes(gguf_utils::read::<8>(bytes, ptr)?);
             let mut items = Vec::new();
             for _ in 0..count {
                 items.push(get_value_for_value_type(bytes, ptr, item_type)?);
             }
             Array(items)
         }
-        10 => Uint64(u64::from_le_bytes(read(bytes, ptr)?)),
-        11 => Int64(i64::from_le_bytes(read(bytes, ptr)?)),
-        12 => Float64(f64::from_le_bytes(read(bytes, ptr)?)),
+        10 => Uint64(u64::from_le_bytes(gguf_utils::read::<8>(bytes, ptr)?)),
+        11 => Int64(i64::from_le_bytes(gguf_utils::read::<8>(bytes, ptr)?)),
+        12 => Float64(f64::from_le_bytes(gguf_utils::read::<8>(bytes, ptr)?)),
         other => return Err(ReaderError::at(*ptr, format!("unknown metadata value type {other}"))),
     })
 }
 
+// turns the type id from the file into a GGMLType
+// only the types we plan to support, add a line here when a model needs another one
+fn get_tensor_type(type_id: u32) -> Result<GGMLType, ReaderError> {
+    use GGMLType::*;
+    Ok(match type_id {
+        0 => GGML_TYPE_F32,
+        1 => GGML_TYPE_F16,
+        2 => GGML_TYPE_Q4_0,
+        3 => GGML_TYPE_Q4_1,
+        8 => GGML_TYPE_Q8_0,
+        14 => GGML_TYPE_Q6_K,
+        other => return Err(ReaderError::new(format!("tensor type {other} is not supported"))),
+    })
+}
 
 struct GGUFMetadataKvType {
     key: String,
@@ -148,6 +136,7 @@ struct GGUFMetadataKvType {
     val: GGUFMetadataValueType,     
 }
 
+#[derive(Default)]
 struct GGUFHeaderType {
     magic_number: u32, 
     tensor_count: u64,
@@ -158,23 +147,62 @@ struct GGUFHeaderType {
 
 struct GGUFTensorInfoType  {
     name: String,
-    // note that n_dim is at most 4
+    // note that n_dim is at most 4, so we set dimensions as an array ofr 4 number
     n_dim: u64,
     dimensions: [u64; 4],
     tensor_type: GGMLType,
     offset: u64,
 }
 
-// implements a gguf_layout_type layout lifetime.
-struct GGUFLayoutType<'gguf_layout_type> {
-    header: GGUFHeaderType,
-    tensor_infos: Vec<GGUFTensorInfoType>,
-    padding: &'gguf_layout_type[u8],
-    tensor_data: &'gguf_layout_type[u8],
-    alignment: u64,
+impl Default for GGUFTensorInfoType {
+    fn default() -> Self {
+        return GGUFTensorInfoType {
+            name: String::from(""),
+            n_dim: 0,
+            // 1 and not 0, so that multiplying all four gives the number of weights
+            dimensions: [1; 4],
+            // default tensor type is the first one
+            tensor_type: GGMLType::GGML_TYPE_F32,
+            offset: 0,
+        }
+    }
 }
 
-impl<'gguf_layout_type> GGUFLayoutType<'gguf_layout_type>{
+impl GGUFTensorInfoType {
+    // how many bytes this tensor takes, the file doesn't store it
+    // a damaged file can hold huge numbers, saturating stops at the maximum instead of overflowing
+    fn size_in_bytes(&self) -> Result<usize, ReaderError> {
+        use GGMLType::*;
+        let mut weights: u64 = 1;
+        for dimension in self.dimensions {
+            weights = weights.saturating_mul(dimension);
+        }
+        // weights are stored in blocks: (weights per block, bytes per block)
+        let (block_weights, block_bytes) = match self.tensor_type {
+            GGML_TYPE_F32 => (1, 4),
+            GGML_TYPE_F16 => (1, 2),
+            GGML_TYPE_Q4_0 => (32, 18),
+            GGML_TYPE_Q4_1 => (32, 20),
+            GGML_TYPE_Q8_0 => (32, 34),
+            GGML_TYPE_Q6_K => (256, 210),
+            _ => return Err(ReaderError::new(format!("the type of {} is not supported", self.name))),
+        };
+        Ok((weights / block_weights).saturating_mul(block_bytes) as usize)
+    }
+}
+
+// everything we know about the file
+// it owns the mmap, so the tensor data stays readable as long as the layout lives
+struct GGUFLayoutType {
+    header: GGUFHeaderType,
+    tensor_infos: Vec<GGUFTensorInfoType>,
+    alignment: u64,
+    mmap: Mmap,
+    // where the tensor data starts in the file, it goes on until the end
+    data_start: usize,
+}
+
+impl GGUFLayoutType {
     pub fn parse(path: &str) -> Result<GGUFLayoutType, ReaderError> {
         // check if the gguf file exists within ./main/io
         let dir = Path::new(DIR);
@@ -188,19 +216,90 @@ impl<'gguf_layout_type> GGUFLayoutType<'gguf_layout_type>{
         // unsafe because the bytes would change under us if another program edits the file while we read it
         let mmap = unsafe { Mmap::map(&file)? };
         // now start loading
-        let file_as_bytes: &[u8] = &mmap;
-        let ptr: usize = 0;
+        let mut file_as_bytes: &[u8] = &mmap;
+        let mut ptr: usize = 0;
+        // following the diagram
+        // take the magic number
+        let magic = gguf_utils::take(file_as_bytes, &mut ptr, 4)?;
+        if magic != b"GGUF" {
+            return Err(ReaderError::new(format!("file {} is not in correct gguf format", path)))
+        }
+        let mut header = GGUFHeaderType::default();
+        header.gguf_version = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
+        header.magic_number = u32::from_le_bytes(*b"GGUF");
+        header.tensor_count = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+        header.metadata_kv_count = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+        // get metadata_kv
+        // every entry is: key, type of the value, value. the next one starts right after it
+        for _ in 0..header.metadata_kv_count {
+            let key = gguf_utils::read_string(file_as_bytes, &mut ptr)?;
+            let value_type = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
+            let val = get_value_for_value_type(file_as_bytes, &mut ptr, value_type)?;
+            header.metadata_kv.push(GGUFMetadataKvType { key, val });
+        }
+        // read the tensors info
+        // every entry is: name, number of dimensions, the dimensions, type, offset
+        // note than in the doc "n-th tensor to (n+1)"
+        let mut tensor_infos: Vec<GGUFTensorInfoType> = Vec::new();
+        for _ in 0..header.tensor_count {
+            let mut tensor_t = GGUFTensorInfoType::default();
+            tensor_t.name = gguf_utils::read_string(file_as_bytes, &mut ptr)?;
+            // stored as a u32, not a u64
+            tensor_t.n_dim = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?) as u64;
+            if tensor_t.n_dim > 4 {
+                return Err(ReaderError::at(ptr, format!("{} has {} dimensions, at most 4 are allowed", tensor_t.name, tensor_t.n_dim)));
+            }
+            // only n_dim numbers are in the file, the rest of the array stays 1
+            for i in 0..tensor_t.n_dim as usize {
+                tensor_t.dimensions[i] = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+            }
+            let type_id = u32::from_le_bytes(gguf_utils::read::<4>(file_as_bytes, &mut ptr)?);
+            tensor_t.tensor_type = get_tensor_type(type_id)?;
+            // counted from the start of the tensor data, not from the start of the file
+            tensor_t.offset = u64::from_le_bytes(gguf_utils::read::<8>(file_as_bytes, &mut ptr)?);
+            tensor_infos.push(tensor_t);
+        }
+        // skip the padding, after this ptr is at the start of the tensor data
+        // a tensor starts at data_start + its offset
+        let alignment = Self::calculate_alignment(&header)?;
+        let data_start = Self::align_offset(ptr as u64, alignment) as usize;
+        let padding_len = data_start - ptr;
+        gguf_utils::take(file_as_bytes, &mut ptr, padding_len)?;
 
-
-
-        // TODO: return the finished layout instead of ()
-        Ok()
+        let layout = GGUFLayoutType {
+            header, tensor_infos, alignment, mmap, data_start
+        };
+        Ok(layout)
     }
-    fn calculate_alignment(&self) -> u64 {
-        return 1;
+    // the bytes of one tensor, a view into the file, nothing is copied
+    fn tensor_bytes(&self, name: &str) -> Result<&[u8], ReaderError> {
+        for tensor_t in &self.tensor_infos {
+            if tensor_t.name == name {
+                let start = self.data_start.saturating_add(tensor_t.offset as usize);
+                let end = start.saturating_add(tensor_t.size_in_bytes()?);
+                return self.mmap.get(start..end)
+                    .ok_or_else(|| ReaderError::new(format!("{name} goes past the end of the file")));
+            }
+        }
+        Err(ReaderError::new(format!("the file has no tensor called {name}")))
     }
-    fn align_offset(&self, offset: u64) -> u64 {
-        return offset + (self.alignment - (offset % self.alignment)) & self.alignment;
+    // we have to loop over header since it is specified in the header
+    // get the alignment, most files don't store it, then it is 32
+    fn calculate_alignment(header: &GGUFHeaderType) -> Result<u64, ReaderError> {
+        for kv in &header.metadata_kv {
+            if kv.key == "general.alignment" {
+                return match kv.val {
+                    GGUFMetadataValueType::Uint32(n) if n > 0 => Ok(n as u64),
+                    _ => Err(ReaderError::new("general.alignment has to be a u32 above 0")),
+                };
+            }
+        }
+        Ok(32)
+    }
+    // rounds offset up to the next multiple of alignment
+    // the last % keeps an offset that is already a multiple where it is
+    fn align_offset(offset: u64, alignment: u64) -> u64 {
+        return offset + (alignment - (offset % alignment)) % alignment;
     }
 }
 /*

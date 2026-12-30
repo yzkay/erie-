@@ -7,3 +7,4 @@ pub mod tokenizer;
 pub mod transformers;
 pub mod utilities;
 pub mod error;
+pub mod gguf_utils;
