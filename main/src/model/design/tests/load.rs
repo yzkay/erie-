@@ -1,4 +1,4 @@
-// loading a whole Llama, and the checks of forward that come before any math
+// loading a whole Llama, the checks of forward, and running it
 
 use std::path::Path;
 use super::tiny_gguf::{Meta, TinyGguf};
@@ -56,13 +56,12 @@ fn forward_checks_its_input_first() {
     }
 }
 
-// a correct call reaches the backend: the first thing it does is the embedding
+// a correct call runs the whole model: the weights are all 0, so are the logits
 #[test]
-#[should_panic(expected = "not yet implemented: get_row")]
-fn forward_starts_with_the_embedding() {
+fn the_tiny_llama_runs() {
     let layout = TinyGguf::llama().parse("load-forward").unwrap();
     let mut model = load_model(&layout, Cpu).unwrap();
-    let _ = model.forward(&[1, 2, 3], 0);
+    assert_eq!(model.forward(&[1, 2, 3], 0).unwrap(), [0.0; 32]);
 }
 
 // the downloaded models, skipped when they are not in main/io

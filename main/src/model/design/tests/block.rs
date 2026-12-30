@@ -49,35 +49,36 @@ fn wrong_tensors_are_refused() {
     assert!(error(linear(&mut cpu, "blk.9.attn_q.weight", 64, 64)).contains("no tensor called blk.9.attn_q.weight"));
 }
 
-// forward is wired to the right backend call, which is still todo!()
+// forward runs on the tiny file, whose weights are all 0, so every output is 0
+// the buffers start at 1 and 9, so a part that writes nothing would be seen
 #[test]
-#[should_panic(expected = "not yet implemented: matmul")]
-fn linear_calls_matmul() {
+fn linear_runs_matmul() {
     let layout = TinyGguf::llama().parse("basic-linear").unwrap();
     let mut cpu = Cpu;
     let linear = Linear::load(&mut cpu, &layout, "blk.0.attn_q.weight", 64, 64).unwrap();
-    let (x, mut out) = (cpu.buffer(64), cpu.buffer(64));
+    let (x, mut out) = (cpu.upload(&[1.0; 64]), cpu.upload(&[9.0; 64]));
     linear.forward(&mut cpu, &x, &mut out);
+    assert_eq!(out, [0.0; 64]);
 }
 
 #[test]
-#[should_panic(expected = "not yet implemented: rms_norm")]
-fn rms_norm_calls_rms_norm() {
+fn rms_norm_runs_rms_norm() {
     let layout = TinyGguf::llama().parse("basic-norm").unwrap();
     let mut cpu = Cpu;
     let norm = RmsNorm::load(&mut cpu, &layout, "output_norm.weight", 64, 1e-5).unwrap();
-    let (x, mut out) = (cpu.buffer(64), cpu.buffer(64));
+    let (x, mut out) = (cpu.upload(&[1.0; 64]), cpu.upload(&[9.0; 64]));
     norm.forward(&mut cpu, &x, &mut out);
+    assert_eq!(out, [0.0; 64]);
 }
 
 #[test]
-#[should_panic(expected = "not yet implemented: get_row")]
-fn embedding_calls_get_row() {
+fn embedding_runs_get_row() {
     let layout = TinyGguf::llama().parse("basic-embedding").unwrap();
     let mut cpu = Cpu;
     let embedding = Embedding::load(&mut cpu, &layout, "token_embd.weight", 64, 32).unwrap();
-    let mut out = cpu.buffer(64);
+    let mut out = cpu.upload(&[9.0; 64]);
     embedding.forward(&mut cpu, 5, &mut out);
+    assert_eq!(out, [0.0; 64]);
 }
 
 /* ------------------------------ attention, ffn, block ------------------------------ */
@@ -133,36 +134,42 @@ fn a_missing_tensor_names_itself() {
     assert!(error.contains("no tensor called blk.1.ffn_up.weight"), "{error}");
 }
 
-// forward is wired: the first backend call of each part is the expected one
+// forward runs every part from start to end, the weights are 0 so the outputs are 0
 #[test]
-#[should_panic(expected = "not yet implemented: matmul")]
-fn attention_starts_with_matmul() {
+fn attention_runs() {
     let layout = TinyGguf::llama().parse("attention-forward").unwrap();
     let c = Config::from_gguf(&layout).unwrap();
+    let freqs = load_rope_freqs(&layout, &c).unwrap();
     let mut cpu = Cpu;
-    let mut attention = Attention::load(&mut cpu, &layout, &c, 0, &[0.0; 8], RopeStyle::Interleaved).unwrap();
-    let (xb, mut xb2) = (cpu.buffer(64), cpu.buffer(64));
-    attention.forward(&mut cpu, &xb, &mut xb2, 0);
+    let mut attention = Attention::load(&mut cpu, &layout, &c, 0, &freqs, RopeStyle::Interleaved).unwrap();
+    let (xb, mut xb2) = (cpu.upload(&[1.0; 64]), cpu.upload(&[9.0; 64]));
+    // pos 0 and the last pos of the cache
+    for pos in [0, c.seq_len - 1] {
+        attention.forward(&mut cpu, &xb, &mut xb2, pos);
+        assert_eq!(xb2, [0.0; 64], "pos {pos}");
+    }
 }
 
 #[test]
-#[should_panic(expected = "not yet implemented: matmul")]
-fn ffn_starts_with_matmul() {
+fn ffn_runs() {
     let layout = TinyGguf::llama().parse("ffn-forward").unwrap();
     let c = Config::from_gguf(&layout).unwrap();
     let mut cpu = Cpu;
     let mut ffn = FeedForward::load(&mut cpu, &layout, &c, 0).unwrap();
-    let (xb, mut xb2) = (cpu.buffer(64), cpu.buffer(64));
+    let (xb, mut xb2) = (cpu.upload(&[1.0; 64]), cpu.upload(&[9.0; 64]));
     ffn.forward(&mut cpu, &xb, &mut xb2);
+    assert_eq!(xb2, [0.0; 64]);
 }
 
+// both parts add 0 to x, so x stays as it was: the residual connection works
 #[test]
-#[should_panic(expected = "not yet implemented: rms_norm")]
-fn block_starts_with_the_norm() {
+fn block_keeps_x_when_the_parts_add_nothing() {
     let layout = TinyGguf::llama().parse("block-forward").unwrap();
     let c = Config::from_gguf(&layout).unwrap();
+    let freqs = load_rope_freqs(&layout, &c).unwrap();
     let mut cpu = Cpu;
-    let mut block = Block::load(&mut cpu, &layout, &c, 0, &[0.0; 8], RopeStyle::Interleaved).unwrap();
-    let (mut x, mut xb, mut xb2) = (cpu.buffer(64), cpu.buffer(64), cpu.buffer(64));
+    let mut block = Block::load(&mut cpu, &layout, &c, 0, &freqs, RopeStyle::Interleaved).unwrap();
+    let (mut x, mut xb, mut xb2) = (cpu.upload(&[1.5; 64]), cpu.buffer(64), cpu.buffer(64));
     block.forward(&mut cpu, &mut x, &mut xb, &mut xb2, 0);
+    assert_eq!(x, [1.5; 64]);
 }
