@@ -6,3 +6,4 @@ pub mod state;
 pub mod tokenizer;
 pub mod transformers;
 pub mod utilities;
+pub mod error;
