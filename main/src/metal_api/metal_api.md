@@ -1,0 +1,1 @@
+since obj2c-metal's API is messy, we wish to build some abstraction in this folder for the sake of conviniency
